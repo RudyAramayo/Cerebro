@@ -31,7 +31,6 @@ static NSNotificationName const ROBControlPairedDevicesDidChangeNotification =
 @property (nonatomic, strong) NSButton *messagesBridgeEnabledToggle;
 @property (nonatomic, strong) NSButton *messagesAllowAllSendersToggle;
 @property (nonatomic, strong) NSButton *messagesAllowImagesToggle;
-@property (nonatomic, strong) NSButton *messagesAllowGeminiImagesToggle;
 @property (nonatomic, strong) NSButton *messagesArchiveToggle;
 @property (nonatomic, strong) NSButton *messagesViewTranscriptButton;
 @property (nonatomic, strong) NSButton *messagesExportTranscriptButton;
@@ -181,10 +180,10 @@ static NSNotificationName const ROBControlPairedDevicesDidChangeNotification =
 
     self.geminiSettingsTab = [NSTabViewItem
         tabViewItemWithViewController:[[NSViewController alloc] init]];
-    self.geminiSettingsTab.label = @"AI Personalities";
+    self.geminiSettingsTab.label = @"Astra Copilot";
     NSView *geminiPlaceholderView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 680, 580)];
     NSTextField *geminiPlaceholderLabel = [self labelWithString:
-        @"Open Cerebro's main robot window to configure Gemini."
+        @"Open Cerebro’s main robot window to use Astra Copilot."
         frame:NSMakeRect(24, 530, 632, 28)];
     geminiPlaceholderLabel.textColor = NSColor.secondaryLabelColor;
     [geminiPlaceholderView addSubview:geminiPlaceholderLabel];
@@ -462,7 +461,7 @@ static NSNotificationName const ROBControlPairedDevicesDidChangeNotification =
     [messagesView addSubview:messagesHeading];
 
     NSTextField *messagesExplanation = [self labelWithString:
-        @"Approved one-to-one text and optional still images use isolated AI sessions. Images can remain local or be explicitly allowed for Gemini. AI sessions have no action tools. Separately configured administrator commands require an exact follow-up confirmation before a local script runs."
+        @"Approved one-to-one text and optional still images use isolated AI sessions. Approved text and images use on-device AI with no robot or computer tools. Separately configured administrator commands require an exact follow-up confirmation before a local script runs."
         frame:NSMakeRect(24, 472, 632, 50)];
     messagesExplanation.textColor = [NSColor secondaryLabelColor];
     [messagesView addSubview:messagesExplanation];
@@ -497,15 +496,7 @@ static NSNotificationName const ROBControlPairedDevicesDidChangeNotification =
         @"Accept one bounded JPEG, PNG, or HEIC image from an otherwise authorized one-to-one Messages chat.";
     [messagesView addSubview:self.messagesAllowImagesToggle];
 
-    self.messagesAllowGeminiImagesToggle = [NSButton
-        checkboxWithTitle:@"Allow approved images to be sent to Gemini"
-                   target:self
-                   action:@selector(messagesAllowGeminiImagesChanged:)];
-    self.messagesAllowGeminiImagesToggle.frame = NSMakeRect(24, 354, 632, 28);
-    self.messagesAllowGeminiImagesToggle.accessibilityIdentifier = @"ROB.MessagesBridge.AllowGeminiImages";
-    self.messagesAllowGeminiImagesToggle.accessibilityHelp =
-        @"When enabled, approved Messages images may leave this Mac for Gemini analysis. Otherwise Cerebro uses only Swift MLX followed by Apple Foundation Models.";
-    [messagesView addSubview:self.messagesAllowGeminiImagesToggle];
+
 
     self.messagesArchiveToggle = [NSButton
         checkboxWithTitle:@"Store encrypted transcript memory"
@@ -1662,14 +1653,9 @@ static NSNotificationName const ROBControlPairedDevicesDidChangeNotification =
     self.messagesAllowImagesToggle.state = [ROBMessagesBridge configuredAllowsImages]
         ? NSControlStateValueOn
         : NSControlStateValueOff;
-    self.messagesAllowGeminiImagesToggle.state = [ROBMessagesBridge configuredAllowsGeminiImages]
-        ? NSControlStateValueOn
-        : NSControlStateValueOff;
     self.messagesArchiveToggle.state = [ROBMessagesBridge configuredArchivesTranscripts]
         ? NSControlStateValueOn
         : NSControlStateValueOff;
-    self.messagesAllowGeminiImagesToggle.enabled =
-        self.messagesAllowImagesToggle.state == NSControlStateValueOn;
     self.messagesReceivingAccountField.stringValue =
         [ROBMessagesBridge configuredAccountIdentifier] ?: @"rob@orbitusrobotics.com";
     self.messagesAllowedSendersTextView.string =
@@ -1756,42 +1742,6 @@ static NSNotificationName const ROBControlPairedDevicesDidChangeNotification =
 {
     BOOL enabled = sender.state == NSControlStateValueOn;
     [ROBMessagesBridge setConfiguredAllowsImages:enabled];
-    self.messagesAllowGeminiImagesToggle.enabled = enabled;
-    if (!enabled) {
-        self.messagesAllowGeminiImagesToggle.state = NSControlStateValueOff;
-    }
-}
-
-- (void)messagesAllowGeminiImagesChanged:(NSButton *)sender
-{
-    if (sender.state != NSControlStateValueOn) {
-        [ROBMessagesBridge setConfiguredAllowsGeminiImages:NO];
-        return;
-    }
-    if (![ROBMessagesBridge configuredAllowsImages]) {
-        sender.state = NSControlStateValueOff;
-        [ROBMessagesBridge setConfiguredAllowsGeminiImages:NO];
-        return;
-    }
-
-    sender.state = NSControlStateValueOff;
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.alertStyle = NSAlertStyleCritical;
-    alert.messageText = @"Send approved Messages images to Gemini?";
-    alert.informativeText =
-        @"An image accepted from an approved sender will leave this Mac and be processed by Gemini. If you keep this off, Cerebro uses the on-device Swift MLX vision model and passes only its text analysis to Apple Foundation Models.";
-    [alert addButtonWithTitle:@"Allow Gemini Images"];
-    [alert addButtonWithTitle:@"Keep Images Local"];
-    __weak typeof(self) weakSelf = self;
-    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (strongSelf == nil) { return; }
-        BOOL confirmed = response == NSAlertFirstButtonReturn;
-        strongSelf.messagesAllowGeminiImagesToggle.state = confirmed
-            ? NSControlStateValueOn
-            : NSControlStateValueOff;
-        [ROBMessagesBridge setConfiguredAllowsGeminiImages:confirmed];
-    }];
 }
 
 - (void)messagesArchiveChanged:(NSButton *)sender
@@ -1806,7 +1756,7 @@ static NSNotificationName const ROBControlPairedDevicesDidChangeNotification =
     alert.alertStyle = NSAlertStyleCritical;
     alert.messageText = @"Keep an encrypted Messages transcript?";
     alert.informativeText =
-        @"Cerebro will retain accepted inbound messages and generated replies until you clear the archive. Text and identifying metadata are AES-GCM encrypted with a key kept in this Mac's login Keychain; image pixels are never stored. Only excerpts for the exact same sender and receiving account are used as memory. When Gemini answers, relevant excerpts may be sent to Gemini. A manual export is plaintext.";
+        @"Cerebro will retain accepted inbound messages and generated replies until you clear the archive. Text and identifying metadata are AES-GCM encrypted with a key kept in this Mac's login Keychain; image pixels are never stored. Only excerpts for the exact same sender and receiving account are used as memory. On-device AI can use these excerpts. A manual export is plaintext.";
     [alert addButtonWithTitle:@"Enable Encrypted Archive"];
     [alert addButtonWithTitle:@"Cancel"];
     __weak typeof(self) weakSelf = self;

@@ -148,13 +148,10 @@ def main() -> None:
         "Apple Music was coupled to the Objective-C robot-action permission handler",
     )
 
-    messages_profile = section(
-        MESSAGES_RESPONDER,
-        "configuration = GeminiRoboticsConfiguration(",
-        "isolatedDefaults = UserDefaults(",
-    )
     require(
-        "enablesAppleMusic: false" in messages_profile,
+        "ROBAppleMusicService" not in MESSAGES_RESPONDER
+        and "ROBAI(" not in MESSAGES_RESPONDER
+        and "ROBAstraCopilot" not in MESSAGES_RESPONDER,
         "The isolated Messages AI profile can expose Apple Music automation",
     )
 

@@ -2774,6 +2774,7 @@ struct ROBWorkspaceCanSelection {
         var evidence: [[String: Any]] = []
         var leftHanging = false, rightHanging = false
         var validObservations = 0
+        var observationsWithDepthSamples = 0
         var observationCaptureAnchor = ROBWorkspaceCaptureAnchor()
         var observationWarmup = ROBWorkspaceObservationWarmup()
         var nearest: (view: ROBWorkspaceView, distance: Double)?
@@ -2823,7 +2824,7 @@ struct ROBWorkspaceCanSelection {
             targets.allSatisfy { requireDepth ? found[$0] != nil : visuallyFound.contains($0) }
         }
         func persist(_ status: String, _ detail: String) {
-            var report: [String: Any] = ["schema_version": 1, "status": status, "detail": detail,
+            var report: [String: Any] = ["schema_version": 1, "search_id": reportID, "status": status, "detail": detail,
                 "created_at": ISO8601DateFormatter().string(from: Date()), "search_started_at": startedAt,
                 "inference": targets.isEmpty ? "on-device MLX hanging inspection; no cloud session" : "offline OWLv2 object boxes; no cloud or generative detection",
                 "camera_arm_mapping": collisionSnapshotValue?.registrationID == nil
@@ -2833,7 +2834,7 @@ struct ROBWorkspaceCanSelection {
                 "visually_confirmed": visuallyFound.map(\.rawValue).sorted(), "decoded_observations": validObservations,
                 "announcements": announcements,
                 "settle_fallback_seconds_per_view": 1.5,"settle_stationary_exposure_span_ms":300,
-                "depth_required": requireDepth,
+                "depth_required": requireDepth, "observations_with_depth_samples": observationsWithDepthSamples,
                 "front_table_survey": surveyFrontTable,
                 "front_table_views": surveyFrontTable ? schedule.attempted.map { ["pan": $0.panDegrees, "upper": $0.upperTarget] } : [],
                 "recall_views": recalledViews.map { ["pan": $0.panDegrees, "upper": $0.upperTarget] },
@@ -3005,6 +3006,9 @@ struct ROBWorkspaceCanSelection {
                 }
                 let (observation,frame) = acceptedWorkspace!
                 validObservations += 1
+                if frame.depth != nil && frame.depthCoverage.isFinite && frame.depthCoverage > 0 && frame.depthCoverage <= 1 {
+                    observationsWithDepthSamples += 1
+                }
                 try await searchCheckpoint()
                 guard isViewReady(view) else {
                     throw ROBArmRoutineError.blocked("Search camera changed before depth projection.")

@@ -286,6 +286,24 @@ enum ROBArmRoutineError: LocalizedError {
             }
     }
 
+    /// Only complete, named native shortcuts bypass Astra. Conversational
+    /// pickup, hold, search, recycling and compound intentions go to the operator copilot.
+    static func operatorShortcutForText(_ text: String) -> String? {
+        guard let command = commandForText(text) else { return nil }
+        switch command {
+        case "manual_arm_session", "arm_session", "end_arm_session", "left_check_hanging",
+             "left_pick_place", "left_object_cycle", "left_wave", "left_prepare", "left_grip",
+             "left_release", "left_relax", "teach", "replay", "relax", "prepare":
+            return command
+        case "wave":
+            let value = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            let exactWave = #"^(?:(?:rob|robbie|robot)[, ]+)?(?:please )?wave(?: (?:to|at) (?:me|us))?[.!?]*$"#
+            return value.range(of: exactWave, options: .regularExpression) != nil ? command : nil
+        default:
+            return nil
+        }
+    }
+
     /// Narrow local fallback for addressed speech and the chat composer. A
     /// discussion about grabbing, a negation, or 'hold on' is not a command.
     static func commandForText(_ text: String) -> String? {

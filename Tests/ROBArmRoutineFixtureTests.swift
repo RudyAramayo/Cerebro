@@ -445,6 +445,16 @@ final class ROBArmRoutineVision {
             return true
         }
         r.prepareView = { true }; r.viewIsStationary = { true }
+        // These complete user intentions must reach Astra instead of being reduced
+        // to an early local grab/hold/wave by the legacy phrase recognizer.
+        for intent in ["pick this up", "hold this can and tell me when it slips",
+                       "find the coke can", "recycle this can", "right_recycle_can",
+                       "pick up that can and put it in the orange bucket",
+                       "wave at the can and then find a glass"] {
+            precondition(ROBArmRoutineCoordinator.operatorShortcutForText(intent) == nil, intent)
+        }
+        precondition(ROBArmRoutineCoordinator.operatorShortcutForText("Rob, relax your arms") == "relax")
+        precondition(ROBArmRoutineCoordinator.operatorShortcutForText("Rob, please wave at me!") == "wave")
         precondition(ROBArmRoutineCoordinator.commandForText("Rob, relax your arms") == "relax")
         for text in ["don't grab this", "hold on", "explain how to grab this", "do not relax", "I said 'grab this'", "grab the cup but do not move", "grab this if I say yes"] {
             precondition(ROBArmRoutineCoordinator.commandForText(text) == nil, text)

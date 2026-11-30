@@ -85,6 +85,7 @@ import UniformTypeIdentifiers
     private var parameterMessage = ""
     private var observingLeftOperation = false
     private var pourTestProcess: Process?
+    private weak var copilotPourProcess: Process?
     private var hasCalibrationFields = false
     private var startSessionButton: NSButton!
     private var endSessionButton: NSButton!
@@ -915,18 +916,38 @@ import UniformTypeIdentifiers
         refresh()
     }
 
-    private func runCanPourTest() {
-        guard pourTestProcess == nil else {parameterMessage="The saved pour test is already running.";refresh();return}
+    @objc(runCopilotPourPreviewWithCompletion:)
+    public func runCopilotPourPreview(completion: @escaping (NSDictionary) -> Void) {
+        runCanPourTest(completion: completion)
+    }
+
+    public func cancelCopilotPourPreview() {
+        if let process = copilotPourProcess, process.isRunning { process.terminate() }
+    }
+
+    private func runCanPourTest(completion: ((NSDictionary) -> Void)? = nil) {
+        guard pourTestProcess == nil else {
+            parameterMessage = "The saved pour test is already running."
+            refresh()
+            completion?(["status": "busy", "motor_output": false])
+            return
+        }
         do {
-            window?.makeFirstResponder(nil)
+            if completion == nil { window?.makeFirstResponder(nil) }
             guard let resources=Bundle.main.url(forResource:"ShadowPlanner",withExtension:nil) else {throw ROBGhostMotionError.blocked("Ghost planner resources are missing.")}
-            let fill=try value("pourInitialFill",within:10...90)/100
-            let amount=try value("pourRemainingFraction",within:10...90)/100
-            let hold=try value("pourHold",within:0...2)
-            let advance=try value("pourBaseAdvance",within:0...40)/100
-            let offset=try value("pourGraspOffset",within:-25...25)/1000
-            let pivotAbove=try value("pourPivotAbove",within:0...100)/1000
-            let tilt=try value("pourTiltDegrees",within:0...170)
+            // A copilot preview always uses these published defaults and the packaged scene.
+            // An interactive sandbox run reads the operator's current parameter fields.
+            func parameter(_ key: String, _ bounds: ClosedRange<Double>, _ standard: Double) throws -> Double {
+                if completion != nil { return standard }
+                return try value(key, within: bounds)
+            }
+            let fill = try parameter("pourInitialFill", 10...90, 50) / 100
+            let amount = try parameter("pourRemainingFraction", 10...90, 50) / 100
+            let hold = try parameter("pourHold", 0...2, 0.35)
+            let advance = try parameter("pourBaseAdvance", 0...40, 25) / 100
+            let offset = try parameter("pourGraspOffset", -25...25, 20) / 1000
+            let pivotAbove = try parameter("pourPivotAbove", 0...100, 0) / 1000
+            let tilt = try parameter("pourTiltDegrees", 0...170, 0)
             guard tilt==0 || tilt>=1 else {throw ROBGhostMotionError.blocked("Use 0 for the fill estimate or a tilt of 1–170 degrees.")}
             let source=resources.appendingPathComponent("fixtures/coke-pour-scene.json")
             guard var scene=try JSONSerialization.jsonObject(with:Data(contentsOf:source)) as? [String:Any],var can=scene["can"] as? [String:Any] else {throw ROBGhostMotionError.blocked("Saved pour scene is invalid.")}
@@ -948,7 +969,10 @@ import UniformTypeIdentifiers
             process.arguments=["-B",resources.appendingPathComponent("can_pour_scenario.py").path,"--scene",sceneURL.path,"--status",statusURL.path,"--base-advance",String(advance),"--hold-seconds",String(hold),"--output",reportURL.path]
             process.environment=ProcessInfo.processInfo.environment.merging(["OPENBLAS_NUM_THREADS":"1","VECLIB_MAXIMUM_THREADS":"1"]){_,new in new}
             process.standardOutput=log;process.standardError=log
-            try process.run();pourTestProcess=process;observingLeftOperation=false
+            try process.run()
+            pourTestProcess = process
+            if completion != nil { copilotPourProcess = process }
+            observingLeftOperation = false
             parameterMessage="Recomputing saved pour test with full ghost geometry. No motor output.\nRun: \(directory.lastPathComponent)";refresh()
             DispatchQueue.global(qos:.userInitiated).async { [weak self] in
                 process.waitUntilExit();try? log.close()
@@ -966,14 +990,34 @@ import UniformTypeIdentifiers
                         let rehearsal=try ROBCanPourRehearsal(data:data,model:model,timed:false)
                         self.parameterMessage="Saved pour test finished.\n"+rehearsal.summary+"\nResults: "+directory.path
                         self.refresh()
+                        if let completion {
+                            let report = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                            let timed = report?["preparedTimedPour"] as? [String: Any]
+                            completion(["status": "simulated", "source": "packaged fixture", "motor_output": false,
+                                        "executable": false, "rotation_audit_passed": rehearsal.rotationAuditPassed,
+                                        "moving_path_checks_passed": timed?["movingPathChecksPassed"] as? Bool ?? false,
+                                        "failed_ik_stages": (report?["failedIKStages"] as? [Any])?.count ?? 0,
+                                        "blocked_clearance_stages": (report?["blockedClearanceStages"] as? [Any])?.count ?? 0,
+                                        "duration_seconds": rehearsal.duration, "frames": rehearsal.frames.count])
+                        }
                         NotificationCenter.default.post(name:Notification.Name("ROBShowControllerInputDiagnostics"),object:self,userInfo:["ghostPreset":"pour"])
-                    } catch {self.parameterMessage=error.localizedDescription+"\nResults: "+directory.path;self.refresh()}
+                    } catch {
+                        self.parameterMessage = error.localizedDescription + "\nResults: " + directory.path
+                        self.refresh()
+                        completion?(["status": "failed", "motor_output": false,
+                                     "detail": "The fixture planner or ghost validation failed. See Testing Sandbox for the local error."])
+                    }
                 }
             }
             DispatchQueue.main.asyncAfter(deadline:.now()+600) { [weak process] in
                 if let process,process.isRunning {process.terminate()}
             }
-        } catch {parameterMessage=error.localizedDescription;refresh()}
+        } catch {
+            parameterMessage = error.localizedDescription
+            refresh()
+            completion?(["status": "unavailable", "motor_output": false,
+                         "detail": "Check the ShadowPlanner environment and packaged fixture in Testing Sandbox."])
+        }
     }
     private func refreshCollisionInfo() {
         let search = ROBWorkspaceSearch.shared, snapshot = search.collisionPreviewSnapshot

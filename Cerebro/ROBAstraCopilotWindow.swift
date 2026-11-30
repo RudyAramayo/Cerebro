@@ -1,0 +1,238 @@
+import AppKit
+
+@MainActor
+final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
+    typealias Send = (String, Bool, @escaping (String) -> Void) -> Void
+
+    private static var current: ROBAstraCopilotWindow?
+    private weak var aiOwner: ROBAI?
+    private let send: Send
+    private let cancel: () -> Void
+    private let stopRobot: () -> Void
+    private let openDesktop: (String, @escaping (Bool) -> Void) -> Void
+    private let transcript = NSTextView()
+    private let command = NSTextView()
+    private let includeCamera = NSButton(checkboxWithTitle: "Include Front Camera", target: nil, action: nil)
+    private let submit = NSButton(title: "Send to Astra", target: nil, action: nil)
+    private let interrupt = NSButton(title: "Stop Turn", target: nil, action: nil)
+    private let status = NSTextField(wrappingLabelWithString: "Ready for a command.")
+    private var pending: UUID?
+
+    @objc(showFor:)
+    static func show(for ai: ROBAI) {
+        if current?.aiOwner !== ai {
+            current?.cancel()
+            let panel = ROBAstraCopilotWindow(send: { [weak ai] text, camera, reply in
+                guard let ai else { reply("Cerebro disconnected. Reopen ChatGPT Copilot."); return }
+                ai.sendCopilotText(text, includeFrontCamera: camera, completion: reply)
+            }, cancel: { [weak ai] in ai?.cancelCopilot() }, stopRobot: {
+                NotificationCenter.default.post(name: .init("ROBAstraCopilotOperatorStop"), object: nil)
+            }, openDesktop: { draft, completion in
+                let workspace = NSWorkspace.shared
+                guard let application = workspace.urlForApplication(withBundleIdentifier: "com.openai.codex"),
+                      let link = desktopDraftURL(draft) else { completion(false); return }
+                workspace.open([link], withApplicationAt: application, configuration: .init()) { _, error in
+                    DispatchQueue.main.async { completion(error == nil) }
+                }
+            })
+            current?.close()
+            panel.aiOwner = ai
+            current = panel
+        }
+        current?.showWindow(nil)
+        current?.window?.makeKeyAndOrderFront(nil)
+        current?.focusCommand()
+    }
+
+    static func desktopDraftURL(_ draft: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = "codex"
+        components.host = "threads"
+        components.path = "/new"
+        if !draft.isEmpty {
+            components.queryItems = [URLQueryItem(name: "prompt", value: draft)]
+            // Desktop's query parser treats an unescaped plus as a space.
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        return components.url
+    }
+
+    init(send: @escaping Send, cancel: @escaping () -> Void, stopRobot: @escaping () -> Void, openDesktop: @escaping (String, @escaping (Bool) -> Void) -> Void) {
+        self.send = send
+        self.cancel = cancel
+        self.stopRobot = stopRobot
+        self.openDesktop = openDesktop
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 510),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        super.init(window: window)
+        window.title = "ChatGPT Copilot"
+        window.minSize = NSSize(width: 585, height: 465)
+        window.isReleasedWhenClosed = false
+        buildInterface()
+        NotificationCenter.default.addObserver(self, selector: #selector(receivedNativeReceipt(_:)),
+            name: Notification.Name("ROBAstraCopilotNativeReceipt"), object: nil)
+        window.center()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private func buildInterface() {
+        guard let content = window?.contentView else { return }
+        let title = NSTextField(labelWithString: "ChatGPT Copilot")
+        title.font = .systemFont(ofSize: 24, weight: .semibold)
+        let introduction = NSTextField(wrappingLabelWithString: "Send a command to Astra with your ChatGPT account. Add a front-camera still when your request depends on what ROB can see.")
+        introduction.textColor = .secondaryLabelColor
+        let commandLabel = NSTextField(labelWithString: "Command")
+        commandLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        let history = scrollView(for: transcript, label: "Conversation", editable: false)
+        let input = scrollView(for: command, label: "Command", editable: true)
+        command.delegate = self
+
+        submit.target = self
+        submit.action = #selector(sendCommand)
+        submit.keyEquivalent = "\r"
+        submit.keyEquivalentModifierMask = [.command]
+        submit.toolTip = "Send command (Command-Return)"
+        interrupt.target = self
+        interrupt.action = #selector(stopTurn)
+        interrupt.toolTip = "Cancel Astra's active turn. Use Robot Stop to request a hardware stop."
+        let stop = NSButton(title: "Robot Stop", target: self, action: #selector(requestRobotStop))
+        stop.toolTip = "Request Cerebro’s local priority stop immediately"
+        let desktop = NSButton(title: "Open ChatGPT", target: self, action: #selector(showDesktop))
+        desktop.toolTip = "Open the command as a new ChatGPT desktop draft for computer use"
+        includeCamera.toolTip = "Share one current image with ChatGPT on this send"
+        let actions = NSStackView(views: [submit, interrupt, stop, desktop])
+        actions.spacing = 8
+        let stack = NSStackView(views: [title, introduction, history, commandLabel, input, includeCamera, actions, status])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        status.textColor = .secondaryLabelColor
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
+            introduction.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            history.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            history.heightAnchor.constraint(greaterThanOrEqualToConstant: 75),
+            input.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            input.heightAnchor.constraint(equalToConstant: 66),
+            status.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+        history.setContentHuggingPriority(.defaultLow, for: .vertical)
+        window?.initialFirstResponder = command
+        updateControls()
+    }
+
+    private func scrollView(for view: NSTextView, label: String, editable: Bool) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.borderType = .bezelBorder
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        view.isEditable = editable
+        view.isSelectable = true
+        view.isRichText = false
+        view.font = .systemFont(ofSize: 14)
+        view.textContainerInset = NSSize(width: 6, height: 6)
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = true
+        view.autoresizingMask = [.width]
+        view.textContainer?.widthTracksTextView = true
+        view.setAccessibilityLabel(label)
+        scroll.documentView = view
+        return scroll
+    }
+
+    private func focusCommand() { window?.makeFirstResponder(command) }
+    func textDidChange(_ notification: Notification) { updateControls() }
+
+    private var commandRequestsStop: Bool {
+        let text = command.string.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        return ["stop", "robot stop", "rob stop", "stop the robot", "do not move"].contains(text)
+    }
+
+    private func updateControls() {
+        submit.isEnabled = (pending == nil || commandRequestsStop) && !command.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        interrupt.isEnabled = pending != nil
+    }
+
+    private func announce(_ message: String) {
+        status.stringValue = message
+        NSAccessibility.post(element: status, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+    }
+
+    private func append(_ speaker: String, _ message: String) {
+        let storage = transcript.textStorage
+        let prefix = transcript.string.isEmpty ? "" : "\n\n"
+        storage?.append(NSAttributedString(string: prefix + speaker + "\n",
+            attributes: [.font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]))
+        storage?.append(NSAttributedString(string: message,
+            attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.labelColor]))
+        transcript.scrollToEndOfDocument(nil)
+    }
+
+    @objc private func receivedNativeReceipt(_ notification: Notification) {
+        guard pending != nil, let tool = notification.userInfo?["tool"] as? String,
+              let state = notification.userInfo?["status"] as? String else { return }
+        let names = ["robot_capabilities": "Robot capabilities", "loiter_control": "Base control",
+                     "arm_control": "Arm routine", "pour_preview": "Pour preview"]
+        append("Cerebro", "\(names[tool] ?? tool) · \(state)")
+    }
+
+    @objc private func sendCommand() {
+        if commandRequestsStop {
+            command.string = ""
+            requestRobotStop()
+            return
+        }
+        let text = command.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard pending == nil, !text.isEmpty else { return }
+        let camera = includeCamera.state == .on
+        let token = UUID()
+        pending = token
+        includeCamera.state = .off
+        command.string = ""
+        append(camera ? "You · camera requested" : "You", text)
+        announce("Waiting for Astra…")
+        updateControls()
+        send(text, camera) { [weak self] result in
+            guard let self, self.pending == token else { return }
+            self.pending = nil
+            self.append("Copilot", result)
+            self.announce("Response received. Review the conversation.")
+            self.updateControls()
+        }
+        focusCommand()
+    }
+
+    @objc private func stopTurn() {
+        guard pending != nil else { return }
+        pending = nil
+        cancel()
+        append("Cerebro", "Turn cancelled. Use Robot Stop for hardware already in motion.")
+        announce("Turn cancelled.")
+        updateControls()
+    }
+
+    @objc private func requestRobotStop() {
+        pending = nil
+        includeCamera.state = .off
+        stopRobot()
+        append("Cerebro", "Operator requested Robot Stop.")
+        announce("Robot Stop requested.")
+        updateControls()
+    }
+
+    @objc private func showDesktop() {
+        let draft = command.string
+        openDesktop(draft) { [weak self] opened in
+            self?.announce(opened ? "Desktop chat requested. Review and send in ChatGPT." : "ChatGPT desktop could not open. Check that the app is installed.")
+        }
+    }
+}

@@ -47,7 +47,6 @@ final class ROBMessagesAIResponder: NSObject {
     struct Submission {
         let prompt: String
         let image: ROBMessagesImageInput?
-        let permitsGeminiImage: Bool
         let memoryContext: String?
         let chatID: String
         let contextID: String
@@ -64,7 +63,6 @@ final class ROBMessagesAIResponder: NSObject {
     func submit(
         prompt: String,
         image: ROBMessagesImageInput? = nil,
-        permitsGeminiImage: Bool = false,
         memoryContext: String? = nil,
         chatID: String,
         contextID: String,
@@ -73,7 +71,6 @@ final class ROBMessagesAIResponder: NSObject {
         submissions.append(.init(
             prompt: prompt,
             image: image,
-            permitsGeminiImage: permitsGeminiImage,
             memoryContext: memoryContext,
             chatID: chatID,
             contextID: contextID
@@ -1153,13 +1150,14 @@ private struct ROBMessagesBridgeProductionFixtureTests {
         )
 
         ROBMessagesBridge.setConfiguredAllowsImages(true)
-        ROBMessagesBridge.setConfiguredAllowsGeminiImages(true)
-        try await waitUntil("Gemini image mode did not become ready") {
+        // Legacy cloud opt-in must have no effect on the local-only responder.
+        UserDefaults.standard.set(true, forKey: "ROBMessagesBridgeAllowsGeminiImages")
+        try await waitUntil("Local inference after upgrade did not become ready") {
             let status = bridge.statusSnapshot()
             return status.state == "listening" &&
-                status.allowsImages && status.allowsGeminiImages
+                status.allowsImages
         }
-        let cloudImageRow = try database.addMessage(
+        let captionedImageRow = try database.addMessage(
             guid: "cloud-image-guid",
             text: "What is in this picture?",
             senderHandleRowID: owner,
@@ -1167,38 +1165,36 @@ private struct ROBMessagesBridgeProductionFixtureTests {
             account: account
         )
         try database.addAttachment(
-            to: cloudImageRow,
+            to: captionedImageRow,
             attachmentID: 20,
             filename: "/fixture/Messages/Attachments/cloud-image.jpg"
         )
         bridge.reloadConfiguration()
-        try await waitUntil("An approved Gemini image did not reach the AI") {
+        try await waitUntil("An captioned image did not reach the AI") {
             ai.submissions.count == 7
         }
-        let cloudImageRequest = ai.submissions[6]
+        let captionedImageRequest = ai.submissions[6]
         try expect(
-            cloudImageRequest.prompt == "What is in this picture?" &&
-                cloudImageRequest.image?.pixelWidth == 640 &&
-                cloudImageRequest.permitsGeminiImage,
-            "The image and caption were not correlated for Gemini"
+            captionedImageRequest.prompt == "What is in this picture?" &&
+                captionedImageRequest.image?.pixelWidth == 640,
+            "The image and caption were not correlated for local inference"
         )
         try expect(
             imageLoader.snapshot().last?.filename.hasSuffix("cloud-image.jpg") == true,
             "The bridge did not use its bounded image loader"
         )
         try expect(
-            ai.complete(contextID: cloudImageRequest.contextID, response: "Cloud image reply"),
-            "The Gemini image fixture could not complete"
+            ai.complete(contextID: captionedImageRequest.contextID, response: "Captioned image reply"),
+            "The captioned image fixture could not complete"
         )
-        try await waitUntil("The Gemini image reply was not delivered") {
-            replies.snapshot().last?.text == "Cloud image reply"
+        try await waitUntil("The captioned image reply was not delivered") {
+            replies.snapshot().last?.text == "Captioned image reply"
         }
 
-        ROBMessagesBridge.setConfiguredAllowsGeminiImages(false)
         try await waitUntil("Local image mode did not become ready") {
             let status = bridge.statusSnapshot()
             return status.state == "listening" &&
-                status.allowsImages && !status.allowsGeminiImages
+                status.allowsImages
         }
         let localImageRow = try database.addMessage(
             guid: "local-image-guid",
@@ -1222,8 +1218,7 @@ private struct ROBMessagesBridgeProductionFixtureTests {
         try expect(
             localImageRequest.prompt ==
                 "Analyze this image and respond appropriately to the sender." &&
-                localImageRequest.image != nil &&
-                !localImageRequest.permitsGeminiImage,
+                localImageRequest.image != nil,
             "An image-only turn lost its local-only privacy mode or default prompt"
         )
         try expect(

@@ -976,6 +976,30 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
         }
     }
 
+    private var copilotPickupCampaignID: String?
+
+    /// The copilot may propose one nearby can pickup under the exact current
+    /// operator campaign. It cannot import, resume, resize, or repair that grant.
+    @objc(performCopilotCanPickupWithCompletion:)
+    func performCopilotCanPickup(completion: @escaping (NSDictionary) -> Void) {
+        let broker = ROBControllerArmApproval.shared
+        guard copilotPickupCampaignID == nil, broker.standingLocalCanCampaignActive,
+              let state = broker.standingLocalCanCampaignState, state["state"] as? String == "active",
+              let campaignID = state["campaignID"] as? String,
+              !broker.standingCanCampaignMayHoldPayload,
+              let count = (state["targetCanCount"] as? NSNumber)?.intValue,
+              (1...ROBRecyclingBatchRequest.maximumCount).contains(count) else {
+            completion(["status": "blocked", "arm_motion_sent": false, "jaw_command_sent": false,
+                        "detail": "A current, active right-arm can campaign with empty jaws is required."])
+            return
+        }
+        copilotPickupCampaignID = campaignID
+        performNearbyCanGraspAndHold(target: String(count)) { [weak self] result in
+            self?.copilotPickupCampaignID = nil
+            completion(result)
+        }
+    }
+
     /// A native pickup phase for a destination revealed by a later body turn.
     /// This phase never rotates the torso or reuses a post-turn arm path.
     @nonobjc func performNearbyCanGraspAndHold(target:String,completion:@escaping(NSDictionary)->Void) {
@@ -1005,6 +1029,15 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
             prepareSourcePixelSelfReview(command:command,target:target,completion:completion);return
         }
         let broker=ROBControllerArmApproval.shared
+        if let expected = copilotPickupCampaignID {
+            let current = broker.standingLocalCanCampaignState
+            guard broker.standingLocalCanCampaignActive, current?["campaignID"] as? String == expected,
+                  current?["state"] as? String == "active", !broker.standingCanCampaignMayHoldPayload else {
+                completion(["status": "blocked", "arm_motion_sent": false,
+                            "detail": "The right-arm pickup's original campaign is no longer active."])
+                return
+            }
+        }
         if broker.standingLocalCanCampaignActive,!nominalEmptyCommissioningStepEnabled,!nominalModelAssumedSelfEnabled,!oneDegreeEmptyCalibrationStepEnabled {
             let state=broker.standingLocalCanCampaignState
             let targetCount=(state?["targetCanCount"]as?NSNumber)?.intValue ?? (state?["canCount"]as?NSNumber)?.intValue ?? 4
@@ -1030,6 +1063,12 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                 while !Task.isCancelled,broker.standingLocalCanCampaignActive,
                       broker.standingLocalCanCampaignState?["campaignID"] as? String==campaign,
                       ProcessInfo.processInfo.systemUptime<end {
+                    if let copilotCampaign = self.copilotPickupCampaignID,
+                       copilotCampaign != campaign || broker.standingLocalCanCampaignState?["state"] as? String != "active" {
+                        completion(["status": "blocked", "arm_motion_sent": false,
+                                    "detail": "The operator campaign changed or paused during camera preparation."])
+                        return
+                    }
                     // A front-table scan can finish at a low depth-only view.
                     // Restore only its selected can's neck view before asking
                     // for task-quality pixels; no arm or jaw command belongs here.
@@ -1053,6 +1092,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                 if !Task.isCancelled {completion(["status":"blocked","arm_motion_sent":false,"jaw_command_sent":false,
                     "camera":self.vision.healthSnapshot(),
                     "detail":"The standing task camera did not provide a fresh frame from the requested view before preparation expired. \(self.vision.readinessDescription). No arm or jaw command sent."])}
+                else { completion(["status": "cancelled", "arm_motion_sent": false, "jaw_command_sent": false]) }
             }
             return
         }

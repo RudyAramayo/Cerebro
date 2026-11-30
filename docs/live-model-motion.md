@@ -1,5 +1,7 @@
 # Live model motion
 
+> **Development update, November 30, 2026.** The current operator command path uses Astra and a dedicated set of native actions. The two Live provider integrations described below are historical. [Copilot setup and supported actions](chatgpt-copilot.md)
+
 Gemini Live and OpenAI Realtime use the same function declarations and shared
 motion instruction. OpenAI adapts the schema casing; it does not have a separate
 motion backend. [Realtime function calling](https://developers.openai.com/api/docs/guides/realtime-mcp)

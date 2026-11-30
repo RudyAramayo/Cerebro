@@ -1,5 +1,9 @@
 # Cerebro
 
+## ChatGPT Copilot
+
+The development build sends operator commands to GPT-6.2 Astra through a local Codex installation signed in with ChatGPT. Open **Window → ChatGPT Copilot** to send a command and inspect its result. The two previous Live APIs are retired. Existing API keys do not activate them. For setup, camera sharing, supported actions and recovery, read the [illustrated Copilot guide](docs/chatgpt-copilot.md) or the [Orbitus operator guide](https://www.orbitusrobotics.com/products/cerebro/#chatgpt-copilot).
+
 ## Always-on macOS operation
 
 Cerebro takes an atomic per-user process lock before AppKit starts, so an
@@ -139,7 +143,7 @@ The old camera host exposed one RGB stream through UVC/AVFoundation, so it
 could never deliver the OAK camera's calibrated depth image. Cerebro now runs
 the DepthAI SDK in a supervised Python helper and receives timestamp-synchronized
 RGB plus depth aligned to RGB over a local, user-only Unix socket. RGB enters
-the existing `CMSampleBuffer`/Vision/Gemini path. Depth is available in the
+the existing `CMSampleBuffer` and Vision path. Depth is available in the
 same `CameraFrameSet` as little-endian `UInt16` millimeters; zero is invalid.
 
 Keeping DepthAI outside the Cerebro process is deliberate. A missing device,
@@ -175,13 +179,7 @@ wire contract and the remaining Vision Pro adapter work.
 
 ## Text-only Apple Messages replies
 
-Cerebro can opt in to new one-to-one Messages received by
-`rob@orbitusrobotics.com`. Open **Settings… → Messages**, enter at least one
-exact approved sender handle, and enable the bridge. Each chat gets an isolated
-Gemini text session: responses return only to the originating Messages chat and
-never enter ROB's speaker, room transcript, camera/audio context, web/news
-tools, or robot-action path. Groups, attachments, reactions, edits, outgoing
-messages, unapproved senders, and pre-enable history are ignored.
+Cerebro can opt in to new Messages from approved senders. **Settings… → Messages** configures the bridge. Each chat's text and allowed still images use local inference. Replies return to the originating conversation and confer no robot authority. The Messages bridge is separate from the [Copilot window](docs/chatgpt-copilot.md).
 
 macOS does not expose incoming message bodies through the Messages scripting
 API. The bridge therefore needs **Full Disk Access** to read the local Messages
@@ -349,84 +347,7 @@ Foundation Models in Show mode, approved arm cues, and bounded Gemini loiter
 commands. Physical chess and whole-body choreography still depend on the
 calibration now in progress.
 
-The current development integration streams microphone audio and sampled
-camera frames to `gemini-robotics-er-2-streaming-preview`, then speaks completed
-model turns through the existing `ROBSpeechBox` voice.
-
-Camera and microphone streaming are disabled unless explicitly enabled with
-`GEMINI_ROBOTICS_ENABLED=true` and a credential.
-
-The `robot_action` tool declaration is enabled by default and integrated with
-`ROBRobotActionProtocol` v1. Cerebro places its versioned JSON action messages
-inside the robot-control envelope. ROBController is the operator approval and
-status console. Approved named Amber gestures may enter Cerebro's bounded local
-executor; other actions keep their controller-owned status lifecycle.
-Only terminal action results return to Gemini, whose completed response is
-spoken through the same `ROBSpeechBox` path.
-
-Google Search, a read-only publisher-news function, and the robot-action
-declaration are enabled by default. Managed
-launches can still state the defaults explicitly:
-
-```text
-GEMINI_ROBOTICS_ENABLED=true
-GEMINI_ROBOT_ACTION_TOOL_ENABLED=true
-GEMINI_GOOGLE_SEARCH_ENABLED=true
-GEMINI_NEWS_SEARCH_ENABLED=true
-```
-
-Store the API key in the login Keychain with
-`./Scripts/set-gemini-api-key.sh`; never place it in the Xcode scheme.
-
-`GEMINI_EPHEMERAL_TOKEN` may replace the API key. Enabling the tool does not
-enable motors: ROBController must also advertise that it accepts the requested
-action.
-
-To disable broad, server-side Google Search grounding for a launch, set:
-
-```text
-GEMINI_GOOGLE_SEARCH_ENABLED=false
-```
-
-This is a separate launch-time setting and does not grant robot-motion authority.
-The selected Live model must support Google Search or session setup may fail.
-
-For current headlines, `search_news` reads only fixed HTTPS publisher sources
-for RT, BBC, NPR, NBC News, CBS News, and CNN. CNN uses its official news
-sitemap and is described as recent, not editorially ranked. It uses GET without
-credentials or cookies, rejects redirects, bounds every response, and never
-accepts a model-provided URL. The function bypasses the ROBController/motion
-permission path entirely. For example: `ROB, read me the latest RT headlines.`
-or `ROB, play three recent CNN headlines.` In this context, *play* means a
-finite briefing spoken through ROB's normal voice; it does not start a
-continuous television broadcast.
-The Gemini Live session and ordinary outbound internet connection must still be
-ready because on-device dialogue fallback cannot issue function calls. See
-[Gemini Robotics Live integration](docs/gemini-robotics-live.md#read-only-publisher-news-search).
-
-The main-window **Show…** panel provides a connection-tolerant stage-show
-runner. It validates a strict v1 JSON format, dry-runs without side effects,
-runs authored dialogue entirely offline, and now supports a schema-constrained
-local stage director. **Run Local** speaks a validated local improvisation
-without cloud access. **Run Adaptive** asks the local director for an allow-listed
-beat and delivery, builds a trusted Gemini brief in Cerebro, lets Gemini Live add
-current camera/audio awareness, and falls
-back to the validated local line when available, otherwise the mandatory
-authored line. Camera/audio awareness applies only when those Gemini runtime
-inputs are enabled; verify the effective switches and frame counters in
-**Settings → Gemini** before a show. The implemented, contract-validated provider uses a loopback
-`llama.cpp` server; a model-neutral registry leaves a
-fail-safe seam for native MLX Swift guided generation. Show files can name a
-gesture but cannot contain raw joints, servo values, hosts, ports, or shell
-commands. Gesture cues currently fail closed because the repository does not
-yet have a calibrated catalog or feedback-capable executor. Non-stop Gemini
-action tools originating from a stage turn are rejected even if that cue or show
-has already timed out or completed.
-
-Gemini `stop_motion` and local spoken stop now use a priority software-stop lane:
-Cerebro stops local coordinators, sends one neutral/braked base frame, drops the
-base heartbeat, and returns authority to `Brain` without waiting for the action
-approval queue. The result explicitly reports Amber arm hold as unverified.
+The current development build retires Gemini Live and OpenAI Realtime. Operator text uses the [ChatGPT Copilot](docs/chatgpt-copilot.md). On-device Apple Speech supplies addressed transcripts. Background stage and social prompts use the existing local conversation path. **Run Offline** plays authored show cues and **Run Local** uses the configured local stage director. The [Gemini protocol reference](docs/gemini-robotics-live.md) records behavior in earlier builds.
 
 The robot/controller control plane now defaults to `_robctl._udp`: a reliable
 QUIC stream over UDP with TLS 1.3, an exactly pinned Cerebro certificate, and a
@@ -457,8 +378,7 @@ The separate **Autonomy** control in ROBController authorizes one bounded
 session instead of requiring approval for every planner tick or conversational
 gesture. The `social_roam` profile uses fresh RPLidar scans, captures the
 activation pose as the center of a designated radius, keeps tread speed low,
-turns around nearby obstacles, and continues using the existing Gemini
-camera/audio/SpeechBox loop to mingle. A manual control request or explicit
+turns around nearby obstacles and can use local dialogue for social interaction. A manual control request or explicit
 Autonomy stop ends the session. Cerebro restart also defaults to autonomy off.
 
 The same control can select a nearby OpenStreetMap destination. ROBController
@@ -482,12 +402,7 @@ camera-to-arm calibration, complete environment collision checking and measured
 grasp/placement verification still require commissioning. Accepted gripper
 commands never count as a verified successful pickup.
 
-Use **Settings → Gemini** to disconnect the AI session or toggle Gemini
-microphone and sampled-camera input without restarting Cerebro. Local
-speech recognition, perception, and controller/Vision Pro video remain
-independent. See [Gemini Robotics Live integration](docs/gemini-robotics-live.md)
-for setup, runtime-control behavior, protocol details, safety boundaries, and
-validation commands.
+For current operator conversation setup, see the [ChatGPT Copilot guide](docs/chatgpt-copilot.md). Local perception and authenticated controller video are independent of operator chat.
 See [Gemini robotics, stage-show, and local action plan](docs/gemini-robotics-stage-action-plan.md)
 for the show workflow and phased gesture, robot-state, URDF, IK, RGB-D, and
 offline-model architecture.

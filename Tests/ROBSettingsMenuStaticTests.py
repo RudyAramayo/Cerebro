@@ -144,15 +144,13 @@ def main() -> None:
     require(
         '@objcMembers public final class ROBGeminiSettingsViewController: NSViewController'
         in GEMINI_SETTINGS
-        and 'checkboxWithTitle: "Connect selected AI providers"' in GEMINI_SETTINGS
-        and 'checkboxWithTitle: "Send microphone audio to the driver"'
-        in GEMINI_SETTINGS
-        and 'checkboxWithTitle: "Send sampled camera images to selected providers"'
-        in GEMINI_SETTINGS,
-        "Gemini runtime controls are no longer hosted by a Settings view controller",
+        and 'title: "Open Astra Copilot"' in GEMINI_SETTINGS
+        and "ROBProviderCredentialStore" not in GEMINI_SETTINGS
+        and "Connect selected AI providers" not in GEMINI_SETTINGS,
+        "Settings must open the operator copilot without offering a paid live API connection",
     )
     require(
-        'self.geminiSettingsTab.label = @"AI Personalities";' in SETTINGS_WINDOW
+        'self.geminiSettingsTab.label = @"Astra Copilot";' in SETTINGS_WINDOW
         and "[mainViewController geminiProviderSettingsViewController]"
         in SETTINGS_WINDOW
         and "[self.settingsTabView selectTabViewItem:self.geminiSettingsTab];"

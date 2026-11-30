@@ -249,6 +249,10 @@
 		3CCA31C1CC44407B83490D90 /* ROBRobotGeometryWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57DEFC7245354F0DB9EF2952 /* ROBRobotGeometryWindowController.swift */; };
 		C0AF03012F50000100000001 /* ROBRealtimeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF02012F50000100000001 /* ROBRealtimeSession.swift */; };
 		C0AF03022F50000100000001 /* ROBRealtimePreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF02022F50000100000001 /* ROBRealtimePreferences.swift */; };
+		C0AF73022F50000100001003 /* ROBCopilotMotionReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF63022F50000100001003 /* ROBCopilotMotionReview.swift */; };
+		C0AF73022F50000100001004 /* ROBCopilotSearchEvidence.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF63022F50000100001004 /* ROBCopilotSearchEvidence.swift */; };
+		C0AF73022F50000100001002 /* ROBAstraCopilotWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF63022F50000100001002 /* ROBAstraCopilotWindow.swift */; };
+		C0AF73022F50000100001001 /* ROBAstraCopilot.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF63022F50000100001001 /* ROBAstraCopilot.swift */; };
 		C0AF03032F50000100000001 /* ROBOpenAIRealtimeProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF02032F50000100000001 /* ROBOpenAIRealtimeProtocol.swift */; };
 		C0AF03042F50000100000001 /* ROBOpenAIRealtimeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF02042F50000100000001 /* ROBOpenAIRealtimeSession.swift */; };
 		C0AF03052F50000100000001 /* ROBRealtimeRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF02052F50000100000001 /* ROBRealtimeRouter.swift */; };
@@ -578,6 +582,10 @@
 		57DEFC7245354F0DB9EF2952 /* ROBRobotGeometryWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBRobotGeometryWindowController.swift; sourceTree = "<group>"; };
 		C0AF02012F50000100000001 /* ROBRealtimeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBRealtimeSession.swift; sourceTree = "<group>"; };
 		C0AF02022F50000100000001 /* ROBRealtimePreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBRealtimePreferences.swift; sourceTree = "<group>"; };
+		C0AF63022F50000100001003 /* ROBCopilotMotionReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBCopilotMotionReview.swift; sourceTree = "<group>"; };
+		C0AF63022F50000100001004 /* ROBCopilotSearchEvidence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBCopilotSearchEvidence.swift; sourceTree = "<group>"; };
+		C0AF63022F50000100001002 /* ROBAstraCopilotWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBAstraCopilotWindow.swift; sourceTree = "<group>"; };
+		C0AF63022F50000100001001 /* ROBAstraCopilot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBAstraCopilot.swift; sourceTree = "<group>"; };
 		C0AF02032F50000100000001 /* ROBOpenAIRealtimeProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBOpenAIRealtimeProtocol.swift; sourceTree = "<group>"; };
 		C0AF02042F50000100000001 /* ROBOpenAIRealtimeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBOpenAIRealtimeSession.swift; sourceTree = "<group>"; };
 		C0AF02052F50000100000001 /* ROBRealtimeRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBRealtimeRouter.swift; sourceTree = "<group>"; };
@@ -861,6 +869,10 @@
 				C0AF02042F50000100000001 /* ROBOpenAIRealtimeSession.swift */,
 				C0AF02032F50000100000001 /* ROBOpenAIRealtimeProtocol.swift */,
 				C0AF02022F50000100000001 /* ROBRealtimePreferences.swift */,
+				C0AF63022F50000100001003 /* ROBCopilotMotionReview.swift */,
+				C0AF63022F50000100001004 /* ROBCopilotSearchEvidence.swift */,
+				C0AF63022F50000100001002 /* ROBAstraCopilotWindow.swift */,
+				C0AF63022F50000100001001 /* ROBAstraCopilot.swift */,
 				C0AF02012F50000100000001 /* ROBRealtimeSession.swift */,
 				C0AF01042F50000100000001 /* ROBArmIKWindowController.swift */,
 				AC2610260A00000000000001 /* ROBArmTeleoperationProtocol.swift */,
@@ -1276,6 +1288,10 @@
 				C0AF03042F50000100000001 /* ROBOpenAIRealtimeSession.swift in Sources */,
 				C0AF03032F50000100000001 /* ROBOpenAIRealtimeProtocol.swift in Sources */,
 				C0AF03022F50000100000001 /* ROBRealtimePreferences.swift in Sources */,
+				C0AF73022F50000100001003 /* ROBCopilotMotionReview.swift in Sources */,
+				C0AF73022F50000100001004 /* ROBCopilotSearchEvidence.swift in Sources */,
+				C0AF73022F50000100001002 /* ROBAstraCopilotWindow.swift in Sources */,
+				C0AF73022F50000100001001 /* ROBAstraCopilot.swift in Sources */,
 				C0AF03012F50000100000001 /* ROBRealtimeSession.swift in Sources */,
 				C0AF01062F50000100000001 /* ROBArmIKWindowController.swift in Sources */,
 				AC2610260A00000000000002 /* ROBArmTeleoperationProtocol.swift in Sources */,

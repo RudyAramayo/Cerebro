@@ -219,51 +219,18 @@ def main() -> None:
         "The reply sender no longer revalidates the exact one-to-one participant before sending",
     )
 
-    isolated_configuration = [
-        "streamsAudio: false",
-        "streamsVideo: true",
-        "exposesRobotActionTool: false",
-        "enablesGoogleSearch: true",
-        "enablesNewsSearch: true",
-        "enablesAppleMusic: false",
-        'responseModality: "TEXT"',
-    ]
     require(
-        all(setting in RESPONDER for setting in isolated_configuration),
-        "The Messages AI profile lost bounded image input, read-only search, or isolation from action/audio surfaces",
+        "ROBIsolatedLocalTextProvider.respond(" in RESPONDER
+        and "ROBIsolatedLocalVisionProvider.respond(" in RESPONDER
+        and "sessionsByChatID" in RESPONDER
+        and "drainLocalQueue(for:" in RESPONDER
+        and all(term not in RESPONDER for term in (
+            "GeminiRoboticsConfiguration", "ROBAstraCopilot", "ROBAI(", "URLSession"
+        )),
+        "Messages inference must remain on-device and separate from the operator's robot session",
     )
     require(
-        "sessionsByChatID" in RESPONDER
-        and "ROBAI(configuration:" in RESPONDER,
-        "Messages chats no longer own isolated AI conversation sessions",
-    )
-    provider_contract = [
-        "ROBMessagesAIProvider",
-        'case gemini = "Gemini"',
-        'case local = "On-device local"',
-        "scheduleGeminiTimeout(for:",
-        "beginLocalFallback(contextID:",
-        "geminiFailure:",
-        "drainLocalQueue(for:",
-        "completeLocalTurn(contextID:",
-        "result:",
-        "allProvidersFailed(gemini:",
-        "local:",
-    ]
-    require(
-        all(symbol in RESPONDER for symbol in provider_contract),
-        "Messages AI no longer implements Gemini-first, bounded local fallback, and combined errors",
-    )
-    require(
-        "ai.sendImageJPEG(" in RESPONDER
-        and "imageJPEG: jpegData" in LOCAL_PROVIDER_SOURCE
-        and "let imageWasSent = try await sendVideo(" in LOCAL_PROVIDER_SOURCE
-        and "GeminiRoboticsProtocol.realtimeTextMessage(turn.text)" in LOCAL_PROVIDER_SOURCE,
-        "Gemini image turns no longer send a bounded still image before their correlated text",
-    )
-    require(
-        "ROBMessagesVisionReplyPolicy.isGenericDeflection(trimmed)" in RESPONDER
-        and "ROBMessagesVisionReplyPolicy.preferredReply(" in LOCAL_PROVIDER
+        "ROBMessagesVisionReplyPolicy.preferredReply(" in LOCAL_PROVIDER
         and "using Swift MLX analysis" in LOCAL_PROVIDER
         and "apologize for the inconvenience" in VISION_REPLY_POLICY
         and "isGrounded(reply:" in VISION_REPLY_POLICY,
@@ -328,9 +295,8 @@ def main() -> None:
         "The local Messages fallback references scene, memory, camera, or tool surfaces",
     )
     require(
-        "didReceiveToolCall call: ROBAIRobotToolCall" in RESPONDER
-        and '"status": "rejected"' in RESPONDER,
-        "The Messages AI responder lacks its defensive delegated-tool rejection",
+        "didReceiveToolCall" not in RESPONDER and "sendOperatorText" not in RESPONDER,
+        "The isolated Messages responder has acquired a robot tool surface",
     )
 
     forbidden_output_symbols = ("ROBSpeechBox", "AVSpeechSynthesizer", "sayIt:")
@@ -379,10 +345,9 @@ def main() -> None:
     )
     require(
         "memoryContext: boundedMemoryContext(memoryContext)" in RESPONDER
-        and "Same-sender encrypted transcript excerpts" in RESPONDER
         and "memoryContext: turn.memoryContext" in RESPONDER
         and "for: prompt" in LOCAL_PROVIDER,
-        "Same-sender memory is not bounded across Gemini/local fallback or current-information isolation",
+        "Same-sender memory is not bounded across local chats or current-information isolation",
     )
     require(
         "[[ROBMessagesBridge shared] start]" in MAIN
@@ -398,11 +363,10 @@ def main() -> None:
     )
     require(
         "messagesAllowImagesToggle" in SETTINGS
-        and "messagesAllowGeminiImagesToggle" in SETTINGS
+        and "messagesAllowGeminiImagesToggle" not in SETTINGS
         and "setConfiguredAllowsImages:" in SETTINGS
-        and "setConfiguredAllowsGeminiImages:" in SETTINGS
-        and 'alert.messageText = @"Send approved Messages images to Gemini?"' in SETTINGS,
-        "Settings lost the separate local-image and Gemini-upload privacy controls",
+        and "setConfiguredAllowsGeminiImages:" not in SETTINGS,
+        "Messages must keep the local image opt-in and retire cloud image upload",
     )
     require(
         "messagesArchiveToggle" in SETTINGS
@@ -411,8 +375,8 @@ def main() -> None:
         and "setConfiguredArchivesTranscripts:" in SETTINGS
         and "exportMessagesTranscriptTo:" in SETTINGS
         and "deleteMessagesTranscript" in SETTINGS
-        and "When Gemini answers, relevant excerpts may be sent to Gemini" in SETTINGS,
-        "Settings lost explicit transcript retention, export, clear, or Gemini privacy disclosure",
+        and "On-device AI can use these excerpts" in SETTINGS,
+        "Settings lost explicit transcript retention, export, clear, or local privacy disclosure",
     )
     require(
         'window.title = "Messages Transcripts"' in TRANSCRIPT_WINDOW

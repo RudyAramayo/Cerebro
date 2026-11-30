@@ -1,5 +1,7 @@
 # Gemini robotics, stage-show, and local action plan
 
+> **Historical integration.** The November 30, 2026 development build routes operator commands to Astra through the local ChatGPT sign-in in Codex. Gemini Live and OpenAI Realtime are retired in this build. The settings, credentials and procedures below describe earlier builds. [Current Copilot guide](chatgpt-copilot.md)
+
 September 13, 2026 update: the [current demo/IK assessment](maker-faire-2026-robot-intelligence.md)
 supersedes the historical availability and execution boundaries below. ER 2
 streaming is now publicly documented; measured approved Amber poses can run in

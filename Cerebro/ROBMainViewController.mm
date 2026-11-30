@@ -389,6 +389,9 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 @property (readwrite, retain) AutoNetServer *autoNetServer;
 @property (readwrite, retain) ROBAI *robAI;
 @property (readwrite, retain) ROBGeminiSettingsViewController *geminiSettingsViewController;
+@property (nonatomic, strong) NSAlert *copilotMotionReview;
+@property (nonatomic, strong) NSUUID *copilotReviewToken;
+@property (nonatomic) BOOL copilotPreviewRunning;
 @property (readwrite, retain) ROBInsta360DiagnosticsWindowController *insta360DiagnosticsWindowController;
 @property (readwrite, retain) ROBMessagesWorkspaceViewController *messagesWorkspaceViewController;
 @property (readwrite, retain) ROBSystemStatusCoordinator *systemStatusCoordinator;
@@ -851,7 +854,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     self.mainAISendButton.bezelStyle = NSBezelStyleRounded;
     self.mainAISendButton.keyEquivalent = @"\r";
     self.mainAISendButton.keyEquivalentModifierMask = NSEventModifierFlagCommand;
-    self.mainAISendButton.toolTip = @"Send to the Main AI (Command-Return)";
+    self.mainAISendButton.toolTip = @"Send an operator message to Astra Copilot (Command-Return)";
     [self.mainAISendButton setAccessibilityIdentifier:@"ROB.MainWorkspace.SendAI"];
 
     NSStackView *composerRow = [NSStackView stackViewWithViews:@[
@@ -1209,8 +1212,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 
 - (void)robAI:(ROBAI *)robAI didReceiveResponseText:(NSString *)text
 {
-    // This delegate is shared by Gemini and the private on-device fallback;
-    // provider-specific correlation is logged by ROBAI before delivery.
+    // Explicit operator replies and background on-device conversation share the transcript.
     NSLog(@"ROB AI response: %@", text);
     [self appendConversationText:text fromUser:NO];
     if (self.audioInputTaskController.textView != nil) {
@@ -1427,6 +1429,199 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 - (void)robAIWasInterrupted:(ROBAI *)robAI
 {
     [self.speechBox stopIt:nil];
+}
+
+- (void)robAI:(ROBAI *)robAI copilotTool:(NSString *)name arguments:(NSDictionary *)arguments
+        reply:(void (^)(NSDictionary *))reply
+{
+    NSAssert([NSThread isMainThread], @"Copilot native tools use the main thread");
+    if ([name isEqualToString:@"pour_preview"] && arguments.count == 0) {
+        self.copilotPreviewRunning = YES;
+        [[ROBTestingSandboxWindowController shared] runCopilotPourPreviewWithCompletion:^(NSDictionary *result) {
+            self.copilotPreviewRunning = NO;
+            reply(result);
+        }];
+        return;
+    }
+    BOOL capabilities = [name isEqualToString:@"robot_capabilities"];
+    BOOL arm = [name isEqualToString:@"arm_control"];
+    BOOL loiter = [name isEqualToString:@"loiter_control"];
+    NSString *command = [arguments[@"command"] isKindOfClass:NSString.class] ? arguments[@"command"] : @"";
+    NSArray *arms = @[@"status", @"grab", @"left_search_workspace", @"left_recycle_can", @"right_pickup_can"];
+    NSArray *base = @[@"status", @"pause", @"resume", @"turn_left", @"turn_right"];
+    NSString *target = [arguments[@"object"] isKindOfClass:NSString.class] ? arguments[@"object"] : @"";
+    BOOL hasObject = arguments[@"object"] != nil;
+    BOOL validArm = arm && [arms containsObject:command] && arguments.count == (hasObject ? 2 : 1) &&
+        (!hasObject || ([command isEqualToString:@"grab"] && target.length > 0 && target.length <= 160));
+    BOOL validLoiter = loiter && [base containsObject:command] &&
+        ([command isEqualToString:@"status"] ? arguments.count == 1 :
+         (arguments.count == 2 && [arguments[@"session_id"] isKindOfClass:NSString.class]));
+    if (!(capabilities && arguments.count == 0) && !validArm && !validLoiter) {
+        reply(@{@"status": @"rejected", @"detail": @"Unsupported copilot tool or arguments."});
+        return;
+    }
+    if (capabilities || (arm && [command isEqualToString:@"status"])) {
+        NSDictionary *current = [[ROBArmRoutineCoordinator shared] capabilitySnapshot];
+        NSDictionary *campaign = [ROBControllerArmApproval shared].standingLocalCanCampaignState;
+        reply(@{@"status": current[@"status"] ?: @"unknown", @"arm_commands": arms, @"loiter_commands": base,
+                @"camera_ready": current[@"camera_ready"] ?: @NO, @"gateway_ready": current[@"gateway_ready"] ?: @NO,
+                @"can_campaign_active": @([campaign[@"state"] isEqual:@"active"]),
+                @"can_campaign_may_hold_payload": @([ROBControllerArmApproval shared].standingCanCampaignMayHoldPayload),
+                @"controller_approval_pending": @([ROBControllerArmApproval shared].isPending),
+                @"motion_authority": @"Attended filming cue and native operator authorization",
+                @"offline_pour_preview": @YES, @"physical_pour_available": @NO,
+                @"base_travel": @"Existing controller-authorized social_roam session only"});
+        return;
+    }
+    if (self.runtimeIsShuttingDown || self.stageShowCoordinator.isRunning ||
+        self.localArmRoutineCallID != nil || self.pendingRobotActionRequests.count > 0) {
+        reply(@{@"status": @"busy", @"detail": @"Another task owns the robot or Cerebro is shutting down."});
+        return;
+    }
+    NSString *owner = [@"astra:" stringByAppendingString:NSUUID.UUID.UUIDString];
+    if (loiter && ([@[@"status", @"pause"] containsObject:command])) {
+        reply([self.autonomyCoordinator applyLoiterControl:arguments callID:owner]);
+        return;
+    }
+    if (loiter) {
+        NSDictionary *state = [self.autonomyCoordinator applyLoiterControl:@{@"command":@"status"} callID:owner];
+        if (![state[@"session_id"] isEqual:arguments[@"session_id"]]) {
+            reply(@{@"status": @"blocked", @"detail": @"Start social_roam in ROBController and read the current session status."});
+            return;
+        }
+    }
+    NSDictionary *campaign = [ROBControllerArmApproval shared].standingLocalCanCampaignState;
+    NSString *campaignID = [campaign[@"campaignID"] copy];
+    NSArray *unavailableStates = @[@"paused", @"executing", @"recovering", @"waiting_for_intervention", @"blocked"];
+    if (campaign[@"state"] && [unavailableStates containsObject:campaign[@"state"]]) {
+        reply(@{@"status": @"blocked", @"detail": @"The native can campaign is paused or occupied. Resolve it at its operator controls."});
+        return;
+    }
+    if ([command isEqual:@"right_pickup_can"] &&
+        (![campaign[@"state"] isEqual:@"active"] ||
+         [ROBControllerArmApproval shared].standingCanCampaignMayHoldPayload)) {
+        reply(@{@"status": @"blocked", @"detail": @"Right-arm pickup needs an active operator can campaign with empty jaws."});
+        return;
+    }
+    NSDictionary *actions = @{
+        @"grab": @"a camera-checked grip of an object already between the open jaws",
+        @"left_search_workspace": @"a neck-camera search for a can and an orange bucket",
+        @"left_recycle_can": @"a left-arm experimental empty-can search, pickup and transfer to the orange bucket",
+        @"right_pickup_can": @"a right-arm search for a nearby empty can, grasp attempt and short verification lift ending in hold",
+        @"resume": @"resuming the existing authorized base roam",
+        @"turn_left": @"a bounded left base turn in the existing roam session",
+        @"turn_right": @"a bounded right base turn in the existing roam session"
+    };
+    NSString *action = actions[command];
+    NSString *cue = [NSString stringWithFormat:@"Start filming now. ROB will request %@.", action];
+    [self reviewCopilotAction:action cue:cue perform:^{
+        if (self.runtimeIsShuttingDown || self.stageShowCoordinator.isRunning ||
+            self.localArmRoutineCallID != nil || self.pendingRobotActionRequests.count > 0) {
+            reply(@{@"status":@"blocked", @"detail":@"Robot ownership changed during review."});
+            return;
+        }
+        NSDictionary *currentCampaign = [ROBControllerArmApproval shared].standingLocalCanCampaignState;
+        NSString *currentID = currentCampaign[@"campaignID"];
+        if ((currentCampaign[@"state"] && [unavailableStates containsObject:currentCampaign[@"state"]]) ||
+            ((campaignID || currentID) && ![campaignID isEqual:currentID])) {
+            reply(@{@"status":@"blocked", @"detail":@"Campaign ownership changed or paused during review."});
+            return;
+        }
+        if (loiter) {
+            reply([self.autonomyCoordinator applyLoiterControl:arguments callID:owner]);
+            return;
+        }
+        self.localArmRoutineCallID = owner;
+        NSString *previousSearchID = [ROBWorkspaceSearch shared].lastReport[@"search_id"];
+        void (^finish)(NSDictionary *) = ^(NSDictionary *result) {
+            if (![self.localArmRoutineCallID isEqualToString:owner]) { return; }
+            self.localArmRoutineCallID = nil;
+            // Raw receipts can contain local paths and camera records.
+            NSMutableDictionary *summary = [NSMutableDictionary dictionary];
+            summary[@"status"] = [result[@"status"] isKindOfClass:NSString.class] ? result[@"status"] : @"unknown";
+            for (NSString *key in @[@"measured", @"arm_motion_sent", @"jaw_command_sent", @"reach_sent",
+                                   @"gripper_measured", @"motion_completed", @"grasp_attempted", @"grasp_visually_supported",
+                                   @"transfer_completed", @"requires_intervention", @"possible_payload_held"]) {
+                if ([result[key] isKindOfClass:NSNumber.class]) { summary[key] = result[key]; }
+            }
+            NSDictionary *search = [result[@"workspace_search"] isKindOfClass:NSDictionary.class] ? result[@"workspace_search"] : nil;
+            if (!search && [command isEqual:@"left_search_workspace"]) { search = [ROBWorkspaceSearch shared].lastReport; }
+            // Preflight failures can return the cached report from an earlier search.
+            NSString *searchID = search[@"search_id"];
+            NSDictionary *evidence = [searchID isKindOfClass:NSString.class] && ![searchID isEqual:previousSearchID]
+                ? [ROBCopilotSearchEvidence summary:search] : nil;
+            if (evidence) { summary[@"workspace_search"] = evidence; }
+            NSString *detail = [result[@"detail"] isKindOfClass:NSString.class] ? result[@"detail"] : nil;
+            if (detail.length > 0) { [self appendConversationText:detail fromUser:NO]; }
+            reply(summary);
+        };
+        if ([command isEqual:@"right_pickup_can"]) {
+            [[ROBLeftArmTrial shared] performCopilotCanPickupWithCompletion:finish];
+        } else {
+            [[ROBArmRoutineCoordinator shared] performCommand:command target:target completion:finish];
+        }
+    } reply:reply];
+}
+
+- (void)reviewCopilotAction:(NSString *)action cue:(NSString *)cue perform:(void (^)(void))perform
+                      reply:(void (^)(NSDictionary *))reply
+{
+    NSWindow *window = NSApp.keyWindow ?: self.view.window;
+    if (self.copilotReviewToken || !window.visible || window.attachedSheet || !self.speechBox) {
+        reply(@{@"status": @"blocked", @"detail": @"Open a Cerebro window and finish its current dialog before requesting motion."});
+        return;
+    }
+    NSUUID *token = NSUUID.UUID;
+    self.copilotReviewToken = token;
+    NSAlert *review = [ROBCopilotMotionReview makeAlertWithAction:action cue:cue];
+    self.copilotMotionReview = review;
+    [review beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+        if (![self.copilotReviewToken isEqual:token]) { return; }
+        self.copilotMotionReview = nil;
+        if (response != NSAlertSecondButtonReturn) {
+            self.copilotReviewToken = nil;
+            if (response == NSAlertThirdButtonReturn) { [self performOperatorPriorityStopWithReason:@"Copilot action review Stop"]; }
+            reply(@{@"status": @"cancelled", @"detail": @"The operator declined the motion proposal."});
+            return;
+        }
+        BOOL accepted = [self.speechBox sayAssistantStatus:cue completion:^(BOOL spoken) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (![self.copilotReviewToken isEqual:token]) { return; }
+                self.copilotReviewToken = nil;
+                if (!spoken || self.speechBox.isSpeaking || self.speechBox.assistantStatusInputSuppressed) {
+                    reply(@{@"status": @"blocked", @"detail": @"The filming cue did not finish cleanly. Request a fresh review."});
+                    return;
+                }
+                perform();
+            });
+        }];
+        if (!accepted) {
+            self.copilotReviewToken = nil;
+            reply(@{@"status":@"blocked", @"detail":@"Cerebro speech is busy. Wait for speech to finish and request a fresh review."});
+        }
+    }];
+}
+
+- (void)copilotToolCancelled:(NSNotification *)notification
+{
+    self.copilotReviewToken = nil;
+    NSWindow *sheet = self.copilotMotionReview.window;
+    self.copilotMotionReview = nil;
+    if (sheet.sheetParent) { [sheet.sheetParent endSheet:sheet returnCode:NSModalResponseCancel]; }
+    if (self.copilotPreviewRunning) { [[ROBTestingSandboxWindowController shared] cancelCopilotPourPreview]; }
+    if ([self.localArmRoutineCallID hasPrefix:@"astra:"]) {
+        [[ROBArmRoutineCoordinator shared] cancelWithReason:@"Astra Copilot turn ended"];
+    }
+}
+
+- (void)showAstraCopilot:(NSNotification *)notification
+{
+    [ROBAstraCopilotWindow showFor:self.robAI];
+}
+
+- (void)copilotStopRequested:(NSNotification *)notification
+{
+    [self performOperatorPriorityStopWithReason:@"Astra Copilot Stop"];
 }
 
 - (void)robAI:(ROBAI *)robAI didReceiveToolCall:(ROBAIRobotToolCall *)call
@@ -2784,7 +2979,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     BOOL shouldAcknowledgeAcceptedTurn = NO;
 
     if (!self.stageShowCoordinator.isRunning && (addressesROB || !self.ignoreText)) {
-        NSString *armCommand = [ROBArmRoutineCoordinator commandForText:textInput];
+        NSString *armCommand = [ROBArmRoutineCoordinator operatorShortcutForText:textInput];
         if (armCommand != nil) {
             [self performLocalArmText:textInput command:armCommand];
             return;
@@ -2823,15 +3018,6 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
             shouldAcknowledgeAcceptedTurn = YES;
         }
     }
-    if (!geminiMicrophoneAvailable && [textInput containsString:@"follow"])
-    {
-        // Do not let the fallback transcript path become a second motion
-        // authority. Following must be requested through the future validated
-        // ROBController bridge, just like every other physical action.
-        self.followingMode = false;
-        [self.speechBox sayIt:@"Follow mode requires ROBController authorization"];
-        return;
-    }
     if (!self.ignoreText) {
         BOOL submitAddressedWakeTurnAsText = addressesROB && !rawConversationWasActive;
         if (geminiMicrophoneAvailable && !submitAddressedWakeTurnAsText) {
@@ -2847,8 +3033,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
             // the complete recognized request once as text. The newly opened
             // gate handles only subsequent conversational turns.
             NSLog(@"textInput = %@", textInput);
-            NSInteger speechWordiness = self.torsoControlsViewController.speechWordinessChoice.selectedSegment;
-            BOOL accepted = [self.robAI sendRecognizedSpeechText:textInput speechWordiness:speechWordiness];
+            BOOL accepted = [self.robAI sendOperatorText:textInput];
             if (accepted) {
                 [self appendConversationText:textInput fromUser:YES];
             }
@@ -2980,6 +3165,12 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     [super viewDidLoad];
     [self configureConversationTranscript];
     [self configureMainWorkspace];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(copilotToolCancelled:)
+        name:@"ROBAstraCopilotTurnCancelled" object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(showAstraCopilot:)
+        name:@"ROBAstraCopilotShowRequested" object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(copilotStopRequested:)
+        name:@"ROBAstraCopilotOperatorStop" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(applicationWillTerminate:)
                                                  name:NSApplicationWillTerminateNotification
@@ -3370,6 +3561,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         return;
     }
     self.runtimeIsShuttingDown = YES;
+    [self.robAI cancelCopilot];
     [[ROBLocalControlService shared] shutdown];
     [[ROBArmFeedbackAlerts shared] stop];
     [self.robotActionBridgeTimer invalidate];
@@ -3478,6 +3670,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 
 - (void)applyPrioritySoftwareStopWithReason:(NSString *)reason
 {
+    [self.robAI cancelCopilot];
     [[ROBAnimationPlayback shared] stopWithReason:reason];
     [[ROBRecycleMissionCoordinator shared] stopWithReason:reason];
     [[ROBShowMotionCoordinator shared] stop];
@@ -4980,19 +5173,20 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         NSBeep();
         return;
     }
-    NSString *armCommand = [ROBArmRoutineCoordinator commandForText:text];
+    NSString *shortCommand = [text.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.punctuationCharacterSet];
+    if ([@[@"stop", @"robot stop", @"rob stop", @"stop the robot", @"do not move"] containsObject:shortCommand]) {
+        [self appendConversationText:text fromUser:YES];
+        [self performOperatorPriorityStopWithReason:@"Typed operator Stop"];
+        self.speechTextView.string = @"";
+        return;
+    }
+    NSString *armCommand = [ROBArmRoutineCoordinator operatorShortcutForText:text];
     if (armCommand != nil && !self.stageShowCoordinator.isRunning) {
         [self performLocalArmText:text command:armCommand];
         self.speechTextView.string = @"";
         return;
     }
-    if (!self.robAI.isGeminiConnectionEnabled) {
-        [self.speechBox sayIt:@"Gemini is turned off. Use the Gemini controls to connect."];
-        return;
-    }
-
-    NSInteger wordiness = self.torsoControlsViewController.speechWordinessChoice.selectedSegment;
-    if ([self.robAI sendText:text speechWordiness:wordiness]) {
+    if ([self.robAI sendOperatorText:text]) {
         [self appendConversationText:text fromUser:YES];
         self.speechTextView.string = @"";
         [self.view.window makeFirstResponder:self.speechTextView];
@@ -5492,12 +5686,9 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
             return;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            // Dictation is explicit operator input. Submit it directly so the
-            // Live API microphone's duplicate-transcript suppression cannot
-            // discard it; ROBAI responses still speak through SpeechBox.
+            // Watch dictation is an explicit text turn. Responses use the native speech box.
             [self startListeningAgain];
-            NSInteger wordiness = self.torsoControlsViewController.speechWordinessChoice.selectedSegment;
-            if ([self.robAI sendText:watchText speechWordiness:wordiness]) {
+            if ([self.robAI sendOperatorText:watchText]) {
                 [self appendConversationText:watchText fromUser:YES];
             }
             self.audioInputTaskController.textView.string =

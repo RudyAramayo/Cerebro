@@ -246,6 +246,8 @@ private final class ROBFlippedPerceptionSettingsDocumentView: NSView {
         bellySidewalkOpacitySlider.doubleValue = mainCameraSettings.bellySidewalkOverlayOpacity
         updateBellySidewalkOpacityValueLabel()
 
+        geminiMainCameraToggle.isEnabled = false
+        geminiInsta360Toggle.isEnabled = false
         geminiMainCameraToggle.state = geminiVideoSettings.mainCameraEnabled ? .on : .off
         geminiInsta360Toggle.state = geminiVideoSettings.insta360Enabled ? .on : .off
         stabilizationToggle.state = service.gyroStabilizationEnabled ? .on : .off
@@ -283,7 +285,7 @@ private final class ROBFlippedPerceptionSettingsDocumentView: NSView {
             calibrationStatus = "Ready to calibrate: use Insta360 Diagnostics to find ROB forward, then choose that 0°–345° position here. Camera host or projection changes clear this calibration."
         }
         geminiCalibrationHelpLabel.stringValue =
-            "Gemini receives one labeled composite at no more than 1 FPS. \(calibrationStatus) Until calibrated, Gemini must not infer which region is behind ROB. Imagery leaves this Mac only while Gemini's master camera switch is on."
+            "\(calibrationStatus) Live provider streaming is disabled. Astra Copilot uses a front-camera still only when requested in the copilot window."
 
         applyPreviewSettingsButton.isEnabled = service.previewSettingsPending
         applyPreviewSettingsButton.title = service.previewSettingsPending
@@ -318,7 +320,7 @@ private final class ROBFlippedPerceptionSettingsDocumentView: NSView {
         configureControls()
 
         let geminiBox = NSBox()
-        geminiBox.title = "Gemini Live Camera Context"
+        geminiBox.title = "Legacy camera calibration"
         geminiBox.contentView = NSView()
         let geminiHelp = geminiCalibrationHelpLabel
         geminiHelp.maximumNumberOfLines = 0
@@ -546,12 +548,12 @@ private final class ROBFlippedPerceptionSettingsDocumentView: NSView {
         geminiMainCameraToggle.action = #selector(geminiVideoSourceChanged(_:))
         geminiMainCameraToggle.setAccessibilityIdentifier("ROB.GeminiVideo.MainCamera")
         geminiMainCameraToggle.setAccessibilityHelp(
-            "Include fresh main forward-camera pixels in Gemini's labeled composite observation.")
+            "Saved main-camera selection for the retired live provider.")
         geminiInsta360Toggle.target = self
         geminiInsta360Toggle.action = #selector(geminiVideoSourceChanged(_:))
         geminiInsta360Toggle.setAccessibilityIdentifier("ROB.GeminiVideo.Insta360")
         geminiInsta360Toggle.setAccessibilityHelp(
-            "Keep the Insta360 decoder available headlessly and include its stitched panorama in Gemini's labeled composite observation.")
+            "Saved Insta360 selection for the retired live provider.")
         geminiInsta360ForwardPopup.addItem(withTitle: "Uncalibrated")
         geminiInsta360ForwardPopup.addItems(withTitles: panoramaForwardMarkerDegrees.map { "\($0)°" })
         geminiInsta360ForwardPopup.target = self

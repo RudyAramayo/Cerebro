@@ -66,6 +66,10 @@ static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopme
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification
 {
+    NSMenuItem *copilotItem = [[NSMenuItem alloc] initWithTitle:@"ChatGPT Copilot"
+        action:@selector(showAstraCopilot:) keyEquivalent:@""];
+    copilotItem.target = self;
+    [NSApp.windowsMenu insertItem:copilotItem atIndex:0];
     [self installRecordingMenu];
     [self installFaceIdentityMenu];
     [self installServoControlMenu];
@@ -106,6 +110,19 @@ static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopme
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self rpLidarCheck];
     });
+}
+
+- (void)showAstraCopilot:(id)sender
+{
+    for (NSWindow *window in NSApp.windows) {
+        if ([self mainViewControllerInViewController:window.contentViewController] != nil) {
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"ROBAstraCopilotShowRequested" object:nil];
+            return;
+        }
+    }
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"Open Cerebro’s main window to use ChatGPT Copilot.";
+    [alert runModal];
 }
 
 - (void)installFaceIdentityMenu

@@ -154,6 +154,8 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
     @objc optional func robAI(_ robAI: ROBAI, didChangeConnectionState state: String, detail: String?)
     @objc optional func robAIRuntimePolicyDidApply(_ robAI: ROBAI)
     @objc optional func robAIWasInterrupted(_ robAI: ROBAI)
+    @objc optional func robAI(_ robAI: ROBAI, copilotTool name: String, arguments: [String: Any],
+                              reply: @escaping ([String: Any]) -> Void)
     @objc optional func robAI(_ robAI: ROBAI, didReceiveToolCall call: ROBAIRobotToolCall)
     @objc optional func robAI(_ robAI: ROBAI, didCancelToolCallIDs callIDs: [String])
 }
@@ -262,7 +264,6 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
     private var cancelledTextContextIDs: Set<String> = []
     private var cancelledTextContextOrder: [String] = []
     private var sessionIdentity = UUID()
-    private var realtimePreferences: ROBRealtimePreferences?
     private var liveSession: (any ROBRealtimeSession)?
     private var audioEventStream: GeminiOrderedAudioEventStream?
     private var audioEncoder: GeminiPCM16Encoder?
@@ -278,125 +279,41 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
     private var microphoneConversationIsActive = false
     private var nextLocalFallbackTurnID: UInt64 = 0
 
-    public override convenience init() {
-        let preferences = ROBRealtimePreferences(defaults: .standard)
-        let gemini = preferences.providers.contains(.gemini) ? GeminiRoboticsConfiguration.fromEnvironment() : nil
-        let openAI = preferences.providers.contains(.openAI) ? ROBOpenAIRealtimeConfiguration.load(preferences: preferences) : nil
-        self.init(configuration: preferences.driver == .gemini ? gemini : openAI?.runtime,
-                  userDefaults: .standard, preferences: preferences, gemini: gemini, openAI: openAI)
-    }
-
-    /// Internal profile initializer used by isolated, non-embodied text
-    /// channels. A separate defaults suite prevents those channels from
-    /// inheriting or mutating microphone/camera runtime preferences.
-    @nonobjc init(
-        configuration: GeminiRoboticsConfiguration?,
-        userDefaults: UserDefaults,
-        preferences: ROBRealtimePreferences? = nil,
-        gemini: GeminiRoboticsConfiguration? = nil,
-        openAI: ROBOpenAIRealtimeConfiguration? = nil
-    ) {
-        var runtimeSettings = GeminiRoboticsRuntimeSettings(
-            configuration: configuration,
-            defaults: userDefaults
-        )
-        if configuration?.usesEmbodiedCameraContext == true {
-            let videoSourceSettings = ROBGeminiVideoSourceSettings(defaults: userDefaults)
-            let activeInsta360ProjectionIdentity = ROBInsta360CameraService.shared
-                .calibrationProjectionIdentity
-            runtimeSettings.insta360OrientationCalibrated = videoSourceSettings
-                .isInsta360OrientationCalibrationValid(
-                    forProjectionIdentity: activeInsta360ProjectionIdentity
-                )
-        } else {
-            runtimeSettings.insta360OrientationCalibrated = false
-        }
-        self.configuration = configuration
-        self.realtimePreferences = preferences
-        self.userDefaults = userDefaults
-        self.runtimeSettings = runtimeSettings
-        let diagnosticsStore = GeminiRoboticsDiagnosticsStore(
-            configuration: configuration,
-            runtimeSettings: runtimeSettings
-        )
-        self.diagnosticsStore = diagnosticsStore
+    // The operator uses a ChatGPT-authenticated Codex session. Never load a legacy
+    // API key or construct a paid streaming transport, including on upgrades.
+    public override init() {
+        configuration = nil
+        userDefaults = .standard
+        runtimeSettings = GeminiRoboticsRuntimeSettings(configuration: nil)
+        diagnosticsStore = GeminiRoboticsDiagnosticsStore(configuration: nil, runtimeSettings: runtimeSettings)
         super.init()
-
-        installRealtimeSession(preferences: preferences, gemini: gemini, openAI: openAI)
     }
 
-    private func installRealtimeSession(preferences: ROBRealtimePreferences?, gemini: GeminiRoboticsConfiguration?, openAI: ROBOpenAIRealtimeConfiguration?) {
-        let diagnosticsStore = self.diagnosticsStore
-        guard let configuration else {
-            return
-        }
-
-        let initialPolicy = GeminiRoboticsRuntimePolicy(
-            settings: runtimeSettings,
-            revision: runtimeSettingsRevision,
-            connectionGeneration: connectionGeneration,
-            audioGeneration: audioGeneration,
-            videoGeneration: videoGeneration
-        )
-        videoAuthorizationGate.update(policy: initialPolicy)
-        let identity = sessionIdentity
-        let handler: (ROBRealtimeEvent) -> Void = { [weak self] event in
-            self?.handle(event, identity: identity)
-        }
-        let session: any ROBRealtimeSession
-        if let preferences {
-            session = ROBRealtimeRouter(preferences: preferences, policy: initialPolicy, factory: { [videoAuthorizationGate] provider, callback in
-                switch provider {
-                case .gemini:
-                    guard let gemini else { return nil }
-                    return GeminiRoboticsLiveSession(configuration: gemini.withPersonality(preferences.personality(for: .gemini)),
-                        diagnosticsStore: diagnosticsStore, runtimePolicy: initialPolicy,
-                        videoAuthorizationGate: videoAuthorizationGate, eventHandler: callback)
-                case .openAI:
-                    guard let openAI else { return nil }
-                    return ROBOpenAIRealtimeSession(configuration: openAI, policy: initialPolicy,
-                        videoGate: videoAuthorizationGate, diagnostics: diagnosticsStore, event: callback)
-                }
-            }, event: handler)
-        } else {
-            session = GeminiRoboticsLiveSession(configuration: configuration, diagnosticsStore: diagnosticsStore,
-                runtimePolicy: initialPolicy, videoAuthorizationGate: videoAuthorizationGate, eventHandler: handler)
-        }
-        liveSession = session
-
-        // Allocate media adapters whenever a provider is configured. The runtime
-        // gates below ensure they do no work until the operator enables them.
-        let audioEventStream = GeminiOrderedAudioEventStream(session: session)
-        self.audioEventStream = audioEventStream
-        audioEncoder = GeminiPCM16Encoder(
-            didEncode: { [weak audioEventStream] data, generation in
-                audioEventStream?.enqueuePCM16(data, generation: generation)
-            },
-            didEndStream: { [weak audioEventStream] generation in
-                audioEventStream?.enqueueStreamEnd(generation: generation)
-            }
-        )
-
-        videoEncoder = GeminiMultiCameraJPEGEncoder(
-            mainCameraEnabled: runtimeSettings.streamsMainCameraVideo,
-            insta360Enabled: runtimeSettings.streamsInsta360Video,
-            insta360OrientationCalibrated: runtimeSettings.insta360OrientationCalibrated,
-            insta360ForwardMarkerDegrees: runtimeSettings.insta360ForwardMarkerDegrees,
-            generation: initialPolicy.videoGeneration
-        ) { [weak self, weak session, diagnosticsStore] data, generation in
-            guard self?.sessionIsCurrent(identity) == true, self?.acceptsEncodedVideo(generation: generation) == true else {
+    @MainActor
+    public func sendCopilotText(_ text: String, includeFrontCamera: Bool, completion: @escaping (String) -> Void) {
+        ROBAstraCopilot.shared.send(text, includeFrontCamera: includeFrontCamera, tool: { [weak self] name, args, reply in
+            guard let self, let dispatch = self.delegate?.robAI(_:copilotTool:arguments:reply:) else {
+                reply(["status": "unavailable", "detail": "Open the main Cerebro window to use robot tools."])
                 return
             }
-            Task {
-                let accepted = await session?.sendVideoJPEG(
-                    data,
-                    generation: generation
-                ) ?? false
-                if accepted {
-                    diagnosticsStore.noteVideoFrameEncoded()
-                }
-            }
+            dispatch(self, name, args, reply)
+        }, completion: completion)
+    }
+
+    @MainActor
+    public func cancelCopilot() {
+        ROBAstraCopilot.shared.cancel()
+    }
+
+    @MainActor @discardableResult
+    public func sendOperatorText(_ text: String) -> Bool {
+        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else { return false }
+        sendCopilotText(prompt, includeFrontCamera: false) { [weak self] response in
+            guard let self else { return }
+            self.delegate?.robAI?(self, didReceiveResponseText: response)
         }
+        return true
     }
 
     deinit {
@@ -411,35 +328,10 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
         return sessionIdentity == identity
     }
 
-    /// The main controller stops prior motion and speech before calling this.
     public func reloadRealtimeConfiguration() {
-        precondition(Thread.isMainThread)
-        guard realtimePreferences != nil else { return } // Isolated Messages profiles retain their own provider.
-        disconnect()
-        audioEventStream?.finish(); audioEventStream = nil
-        audioEncoder = nil; videoEncoder = nil; liveSession = nil
-        let preferences = ROBRealtimePreferences(defaults: userDefaults)
-        let gemini = preferences.providers.contains(.gemini) ? GeminiRoboticsConfiguration.fromEnvironment() : nil
-        let openAI = preferences.providers.contains(.openAI) ? ROBOpenAIRealtimeConfiguration.load(preferences: preferences) : nil
-        let profile = preferences.driver == .gemini ? gemini : openAI?.runtime
-        statusLock.lock()
-        sessionIdentity = UUID(); realtimePreferences = preferences; configuration = profile
-        runtimeSettingsRevision &+= 1; connectionGeneration &+= 1; audioGeneration &+= 1; videoGeneration &+= 1
-        runtimeSettings = GeminiRoboticsRuntimeSettings(configuration: profile, defaults: userDefaults)
-        liveSessionReady = false; appliedMicrophoneStreaming = false; appliedCameraStreaming = false
-        geminiConversationCircuitIsOpen = false; geminiFailureCircuitBreaker = GeminiFailureCircuitBreaker()
-        geminiCircuitResetGeneration &+= 1
-        statusLock.unlock()
-        diagnosticsStore = GeminiRoboticsDiagnosticsStore(configuration: profile, runtimeSettings: runtimeSettings)
-        installRealtimeSession(preferences: preferences, gemini: gemini, openAI: openAI)
-        synchronizeVideoSourceSettings()
-        start()
+        // Older settings and callers may request a reload. The retired APIs stay offline.
     }
-
-    public var realtimeModeDescription: String {
-        guard let preferences = realtimePreferences else { return "Gemini isolated text profile" }
-        return "\(preferences.mode.title) • driver: \(preferences.driver.displayName)"
-    }
+    public var realtimeModeDescription: String { "Astra Copilot • ChatGPT account" }
     public func finishPersonalitySpeech(utteranceID: String, finished: Bool) {
         let session = liveSession
         Task { await session?.finishPersonalitySpeech(utteranceID: utteranceID, finished: finished) }
@@ -448,7 +340,7 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
         let session = liveSession
         Task { await session?.cancelDialogue() }
     }
-    public var dualPersonalityEnabled: Bool { realtimePreferences?.mode == .dual }
+    public var dualPersonalityEnabled: Bool { false }
     public func startDualDialogue() {
         let session = liveSession
         Task { await session?.startDialogue() }
@@ -456,8 +348,8 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
 
     public func start() {
         guard let liveSession else {
-            diagnosticsStore.noteConnectionState("unavailable")
-            notifyConnectionState("unavailable", detail: "Save a key for the selected driver in Settings → AI Personalities, then Apply.")
+            diagnosticsStore.noteConnectionState("off")
+            notifyConnectionState("off", detail: "Paid live connections are off. Use Astra Copilot for operator messages.")
             return
         }
         if configuration?.enablesAppleMusic == true && !hasRequestedMusicAutomationPermission {
@@ -494,7 +386,7 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
         guard configuration != nil else {
             notifyConnectionState(
                 "unavailable",
-                detail: "The selected provider needs an enabled credential. Save its key in AI Personalities and Apply."
+                detail: "Paid live connections are disabled. Open Astra Copilot for operator messages."
             )
             return
         }

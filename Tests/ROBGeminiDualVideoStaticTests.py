@@ -145,7 +145,7 @@ def main() -> None:
         "geminiVideoSettings.insta360Enabled ? .on : .off",
         "geminiVideoSettings.insta360OrientationCalibrated",
         "geminiVideoSettings.insta360ForwardMarkerDegrees",
-        'geminiBox.title = "Gemini Live Camera Context"',
+        'geminiBox.title = "Legacy camera calibration"',
         'NSTextField(labelWithString: "ROB forward in panorama:")',
         'geminiInsta360ForwardPopup.addItem(withTitle: "Uncalibrated")',
         'Array(stride(from: 0, to: 360, by: 15))',
@@ -153,9 +153,9 @@ def main() -> None:
         '"0° = left seam • 180° = image center"',
         "FRONT",
         "REAR",
-        "Until calibrated, Gemini must not infer which region is behind ROB",
-        "one labeled composite at no more than 1 FPS",
-        "leaves this Mac only while Gemini's master camera switch is on",
+        "geminiMainCameraToggle.isEnabled = false",
+        "geminiInsta360Toggle.isEnabled = false",
+        "Live provider streaming is disabled",
     ):
         require(token in CAMERA_SETTINGS, f"Gemini camera Settings control lost: {token}")
     source_changed = braced_declaration(
@@ -715,7 +715,7 @@ def main() -> None:
     require(
         "configuration.usesEmbodiedCameraContext" in setup_message
         and "GeminiRoboticsConfiguration.videoObservationContract" in setup_message
-        and "configuration.systemInstruction" in setup_message,
+        and "configuration.motionSystemInstruction" in setup_message,
         "The labeled-camera provenance contract is no longer included in embodied Live setup",
     )
 

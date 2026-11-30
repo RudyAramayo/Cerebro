@@ -27,11 +27,10 @@ until an operator configures it locally.
    explicit granted/required result. Then turn on **Enable replies received by
    ROB in Messages**.
 8. To accept images, enable **Allow one image from approved Messages senders**.
-   Images remain on the Mac unless you separately enable **Allow approved
-   images to be sent to Gemini** and confirm the privacy warning.
+   Cerebro analyzes eligible images on this Mac.
 9. Open **Services** and verify that **Messages AI Bridge** changes to
-   **Listening**. A saved Gemini credential is required for its isolated AI
-   sessions, but administrator commands remain available without an AI provider.
+   **Listening**. Replies use local inference. Administrator commands use the
+   configured local command table.
 10. Optional: enable **Store encrypted transcript memory** and
    accept the retention/privacy warning. Click **View Transcripts…** in the
    Messages settings tab for the readable people/conversation browser. Use
@@ -94,14 +93,10 @@ custom scripts, disabled commands, and existing Sleep triggers/IDs. A full
 migration keeps it removed. The pre-sleep acknowledgement applies to the default
 Sleep script; replacing that script locally disables that specific announcement.
 
-- Each active chat owns a separate Gemini Live session with text responses,
-  microphone and live-camera sources off. It exposes only read-only publisher
-  news search and Gemini's server-side Google Search for current public facts
-  such as weather; robot-action, Music, file, and device tools remain off.
-  Approved text is sent to Gemini. A normalized still image is sent only when
-  the separate Gemini-image setting is enabled. Archived history is included
-  only when the separate transcript setting is enabled and only for the exact
-  same sender and receiving account; no camera imagery is included.
+- Each approved one-to-one chat uses local inference. Eligible sender text,
+  optional still images and same-sender history stay out of the Astra operator
+  session. Explicit current-information requests can query the fixed news
+  and weather services described below.
 - Messages replies never call `ROBSpeechBox` and do not appear in the room
   conversation transcript.
 - Only incoming plain text, or one JPEG/PNG/HEIC image with optional text, sent
@@ -150,16 +145,12 @@ it never stores image pixels in this archive.
 Memory lookup is restricted to the same canonical sender and receiving account.
 It selects a bounded mix of recent and text-relevant exchanges, labels them as
 private/untrusted historical data, and never uses archived text to trigger a
-news or weather network lookup; Gemini is explicitly instructed to make that
-decision from the current message only. This helps answer sender-specific questions
+news or weather network lookup. The current message determines that request. This helps answer sender-specific questions
 such as previously shared preferences, but the model is told not to treat the
 archive as verified truth. The excerpts may span that sender's one-to-one chats
 with the same receiving account, but can never be retrieved for another sender.
 
-If Gemini is the active provider, relevant transcript excerpts are included in
-the Gemini prompt and therefore leave the Mac. The local text fallbacks receive
-the same bounded text; for images, Apple Foundation Models receives it alongside
-Swift MLX's visual analysis. Exported
+Local text inference receives those bounded excerpts. For images, Apple Foundation Models receives the excerpts alongside Swift MLX's visual analysis. Exported
 JSON is deliberately plaintext (with owner-only file permissions), so protect
 or delete it separately. **Clear Archive…** deletes all retained transactions;
 turning retention off stops future writes but does not silently destroy history.
@@ -180,18 +171,17 @@ a conversation focuses that field, and Return sends through the same immutable
 route authorization used by automatic replies; opening the separate transcript
 browser is not required for everyday replies.
 
-Gemini is the primary image provider only when cloud image upload is enabled.
-Otherwise—or after a Gemini failure—Cerebro runs the image through the on-device
+Cerebro runs each eligible image through the on-device
 Swift MLX Qwen2-VL model. Apple Foundation Models never receives pixels: it
 receives the bounded Swift MLX visual analysis as untrusted data and turns that
 analysis plus the sender's text into the final reply. If Apple Intelligence is
 unavailable, the bounded MLX response is used directly.
-If Gemini or Apple Foundation Models returns a generic acknowledgement,
+If Apple Foundation Models returns a generic acknowledgement,
 apology, image-access disclaimer, or a reply with no concrete overlap with the
 grounded MLX analysis, Cerebro rejects that rewrite and returns the MLX result
 instead.
 
-For text requests that fall back locally, Cerebro recognizes explicit
+For eligible text requests, Cerebro recognizes explicit
 publisher-news and weather intents before inference. News uses the existing
 fixed publisher registry, including CNN's current-news sitemap. Weather uses
 fixed Open-Meteo geocoding and forecast endpoints and requires the sender to
@@ -222,8 +212,7 @@ If the card remains unavailable:
   Access**. If access was previously denied, use the alert's **Open Automation
   Settings** action and enable Cerebro → Messages, then click the request button
   again so the bridge rechecks and reloads its configuration.
-- **AI unavailable:** save a valid Gemini credential and verify normal Gemini
-  connectivity in Services.
+- **AI unavailable:** check the local model availability in Services.
 - **Listening but no response:** confirm the sender text exactly matches its
   Messages handle, the chat is one-to-one, and the message contains plain text.
 - **Services reports a delivery error:** expand **Messages AI Bridge** and read

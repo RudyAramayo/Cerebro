@@ -89,7 +89,7 @@ import FoundationModels
         let media = camera?.videoServer
 
         let services: [ROBSystemServiceCardSnapshot] = [
-            geminiCard(now: now),
+            paidLiveCard(),
             appleFoundationModelsCard(),
             mlxCard(),
             localStageModelCard(),
@@ -110,64 +110,10 @@ import FoundationModels
         )
     }
 
-    private func geminiCard(now: Date) -> ROBSystemServiceCardSnapshot {
-        guard let robAI else {
-            return ROBSystemServiceCardSnapshot(
-                id: "gemini-live",
-                displayName: "Gemini Live",
-                category: .languageModels,
-                state: .unavailable,
-                detail: "The Gemini runtime owner has not been created."
-            )
-        }
-        let snapshot = robAI.diagnosticsSnapshot()
-        let sourceSettings = ROBGeminiVideoSourceSettings.shared
-        let selectedVideoSources = [
-            sourceSettings.mainCameraEnabled ? "Main" : nil,
-            sourceSettings.insta360Enabled ? "Insta360" : nil,
-        ].compactMap { $0 }.joined(separator: " + ")
-        let normalized = snapshot.connectionState.lowercased()
-        let state: ROBSystemServiceState
-        let detail: String
-        if !snapshot.isConfigured {
-            state = .unavailable
-            detail = "No Gemini Live configuration is available."
-        } else if !snapshot.isConnectionEnabled {
-            state = .disabled
-            detail = "Gemini Live is disabled in runtime settings."
-        } else if normalized == "ready" {
-            state = .healthy
-            detail = "Live session ready; \(snapshot.inputMode.displayName)."
-        } else if normalized.contains("connect") || normalized.contains("setup") || normalized.contains("start") {
-            state = .working
-            detail = "Live session \(snapshot.connectionState)."
-        } else if normalized.contains("fail") || normalized.contains("error") {
-            state = .degraded
-            detail = "Live session \(snapshot.connectionState); local fallback remains separate."
-        } else {
-            state = .unknown
-            detail = "Live session state: \(snapshot.connectionState)."
-        }
-
-        let eventDate = [snapshot.lastServerEventDate, snapshot.lastRequestFailureDate]
-            .compactMap { $0 }
-            .max()
-        return ROBSystemServiceCardSnapshot(
-            id: "gemini-live",
-            displayName: "Gemini Live",
-            category: .languageModels,
-            state: state,
-            detail: detail,
-            age: eventDate.map { max(0, now.timeIntervalSince($0)) },
-            metrics: [
-                .init(label: "Model", value: snapshot.model ?? "Not configured"),
-                .init(label: "Google Search", value: snapshot.enablesGoogleSearch ? "Enabled" : "Disabled"),
-                .init(label: "News tool", value: snapshot.enablesNewsSearch ? "Enabled" : "Disabled"),
-                .init(label: "Apple Music tool", value: snapshot.enablesAppleMusic ? "Enabled" : "Disabled"),
-                .init(label: "Audio / video", value: "\(snapshot.isAudioStreamingApplied ? "on" : "off") / \(snapshot.isVideoStreamingApplied ? "on" : "off")"),
-                .init(label: "Video sources", value: selectedVideoSources.isEmpty ? "None" : selectedVideoSources),
-                .init(label: "On-device fallbacks", value: "\(snapshot.localFallbackCount)"),
-            ]
+    private func paidLiveCard() -> ROBSystemServiceCardSnapshot {
+        ROBSystemServiceCardSnapshot(
+            id: "gemini-live", displayName: "Paid live AI", category: .languageModels,
+            state: .disabled, detail: "Gemini Live and OpenAI Realtime are disabled. Open Astra Copilot to use ChatGPT."
         )
     }
 
@@ -339,11 +285,7 @@ import FoundationModels
         let transcriptMode = snapshot.archivesTranscripts
             ? "Encrypted, \(snapshot.archivedTransactionCount) transaction\(snapshot.archivedTransactionCount == 1 ? "" : "s")"
             : "Disabled"
-        let imageMode = !snapshot.allowsImages
-            ? "Disabled"
-            : (snapshot.allowsGeminiImages
-                ? "Gemini, then Swift MLX → Apple FM"
-                : "Local Swift MLX → Apple FM")
+        let imageMode = snapshot.allowsImages ? "On-device Swift MLX → Apple FM" : "Disabled"
         return ROBSystemServiceCardSnapshot(
             id: "messages-ai-bridge",
             displayName: "Messages AI Bridge",

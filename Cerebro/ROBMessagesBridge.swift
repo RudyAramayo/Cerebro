@@ -229,7 +229,6 @@ struct ROBMessagesBridgeConfiguration: Equatable, Sendable {
     let allowedSenders: Set<String>
     let allowAllSenders: Bool
     let allowsImages: Bool
-    let allowsGeminiImages: Bool
     let archivesTranscripts: Bool
 
     init(
@@ -238,7 +237,6 @@ struct ROBMessagesBridgeConfiguration: Equatable, Sendable {
         allowedSenders: Set<String>,
         allowAllSenders: Bool,
         allowsImages: Bool = false,
-        allowsGeminiImages: Bool = false,
         archivesTranscripts: Bool = false
     ) {
         self.enabled = enabled
@@ -246,7 +244,6 @@ struct ROBMessagesBridgeConfiguration: Equatable, Sendable {
         self.allowedSenders = allowedSenders
         self.allowAllSenders = allowAllSenders
         self.allowsImages = allowsImages
-        self.allowsGeminiImages = allowsImages && allowsGeminiImages
         self.archivesTranscripts = archivesTranscripts
     }
 
@@ -1716,7 +1713,6 @@ public struct ROBMessagesBridgeStatusSnapshot: Sendable {
     public let allowedSenderCount: Int
     public let allowAllSenders: Bool
     public let allowsImages: Bool
-    public let allowsGeminiImages: Bool
     public let archivesTranscripts: Bool
     public let archivedTransactionCount: Int
     public let lastTranscriptError: String?
@@ -1754,7 +1750,6 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
     private static let allowedSendersDefaultsKey = "ROBMessagesBridgeAllowedSenders"
     private static let allowAllSendersDefaultsKey = "ROBMessagesBridgeAllowAllSenders"
     private static let allowsImagesDefaultsKey = "ROBMessagesBridgeAllowsImages"
-    private static let allowsGeminiImagesDefaultsKey = "ROBMessagesBridgeAllowsGeminiImages"
     private static let archivesTranscriptsDefaultsKey = "ROBMessagesBridgeArchivesTranscripts"
     private static let cursorDefaultsKey = "ROBMessagesBridgeLastMessageRowID"
     private static let recentGUIDsDefaultsKey = "ROBMessagesBridgeRecentMessageGUIDs"
@@ -1966,22 +1961,6 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
 
     public static func setConfiguredAllowsImages(_ value: Bool) {
         UserDefaults.standard.set(value, forKey: allowsImagesDefaultsKey)
-        if !value {
-            UserDefaults.standard.set(false, forKey: allowsGeminiImagesDefaultsKey)
-        }
-        postSettingsChange()
-    }
-
-    public static func configuredAllowsGeminiImages() -> Bool {
-        configuredAllowsImages() &&
-            UserDefaults.standard.bool(forKey: allowsGeminiImagesDefaultsKey)
-    }
-
-    public static func setConfiguredAllowsGeminiImages(_ value: Bool) {
-        UserDefaults.standard.set(
-            value && configuredAllowsImages(),
-            forKey: allowsGeminiImagesDefaultsKey
-        )
         postSettingsChange()
     }
 
@@ -2149,7 +2128,6 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
                 .union(ROBMessagesAdministratorPolicy.senderHandles).count,
             allowAllSenders: configuration.allowAllSenders,
             allowsImages: configuration.allowsImages,
-            allowsGeminiImages: configuration.allowsGeminiImages,
             archivesTranscripts: configuration.archivesTranscripts,
             archivedTransactionCount: archivedTransactionCount,
             lastTranscriptError: lastTranscriptError,
@@ -2329,7 +2307,6 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
             ),
             allowAllSenders: configuredAllowAllSenders(),
             allowsImages: configuredAllowsImages(),
-            allowsGeminiImages: configuredAllowsGeminiImages(),
             archivesTranscripts: configuredArchivesTranscripts()
         )
     }
@@ -2660,8 +2637,6 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
                     self.submitAI(
                         prompt: prompt,
                         image: image,
-                        permitsGeminiImage: image != nil &&
-                            self.configuration.allowsGeminiImages,
                         memoryContext: memoryContext,
                         chatID: message.chatID,
                         contextID: contextID
@@ -2904,7 +2879,6 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
     private func submitAI(
         prompt: String,
         image: ROBMessagesImageInput?,
-        permitsGeminiImage: Bool,
         memoryContext: String?,
         chatID: String,
         contextID: String
@@ -2912,7 +2886,6 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
         aiResponder.submit(
             prompt: prompt,
             image: image,
-            permitsGeminiImage: permitsGeminiImage,
             memoryContext: memoryContext,
             chatID: chatID,
             contextID: contextID
