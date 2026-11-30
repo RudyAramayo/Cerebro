@@ -39,9 +39,10 @@
 @interface TestAI : NSObject
 @property(copy) NSString *command;
 @property BOOL image;
-@property NSUInteger count;
+@property NSUInteger count, cancellations;
 @end
 @implementation TestAI
+- (void)cancelCopilot { self.cancellations++; }
 - (void)sendCopilotText:(NSString *)command includeFrontCamera:(BOOL)camera completion:(void (^)(NSString *))reply {
     self.command = command; self.image = camera; self.count++; reply(@"Fixture reports camera offline.");
 }
@@ -96,6 +97,17 @@ int main(int argc, char **argv) { @autoreleasepool {
     [controller didRecognizeLocalMicrophoneText:@"ROB"];
     [controller didRecognizeLocalMicrophoneText:@"Pick this up"];
     check(ai.count == 4 && [ai.command isEqual:@"Pick this up"], @"wake then request without repeating name");
+    [controller acceptLocalMicrophoneAuthorization:@"ROB cancel"];
+    check(ai.cancellations == 1 && [speech.utterance isEqual:@"Astra turn cancelled."], @"cancel turn by voice");
+    __block NSString *desktopDraft;
+    Class panel = NSClassFromString(@"Cerebro.ROBAstraCopilotWindow");
+    check(panel != Nil, @"load desktop handoff");
+    method_setImplementation(class_getClassMethod(panel, NSSelectorFromString(@"openDesktopDraft:completion:")),
+                             imp_implementationWithBlock(^(id receiver, NSString *draft, void (^done)(BOOL)) {
+        desktopDraft = draft; done(YES);
+    }));
+    [controller didRecognizeLocalMicrophoneText:@"Rob, open ChatGPT with read my draft"];
+    check([desktopDraft isEqual:@"read my draft"] && ai.count == 4 && !performed, @"spoken desktop draft never enters robot tools");
     propose(controller);
     NSString *first = answer(controller);
     check([speech.utterance.lowercaseString containsString:first.lowercaseString], @"hear generated action-bound phrase");
