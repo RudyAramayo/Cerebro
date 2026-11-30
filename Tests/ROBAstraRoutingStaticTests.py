@@ -23,15 +23,19 @@ for forbidden in ["ROBAstraCopilot", "GeminiRoboticsConfiguration", "ROBAI(", "U
 assert "ROBAstraCopilotOperatorStop" in controller
 assert "ROBAstraCopilotTurnCancelled" in controller
 dispatch = controller.split("copilotTool:(NSString *)name", 1)[1].split("- (void)copilotToolCancelled:", 1)[0]
-assert "ROBArmRoutineCoordinator shared] performCommand:command" in dispatch
-receipt = dispatch.split("void (^finish)(NSDictionary *)", 1)[1].split("performCopilotCanPickupWithCompletion", 1)[0]
+assert "ROBArmRoutineCoordinator shared] performCopilotSpokenCommand:command" in dispatch
+receipt = dispatch.split("void (^finish)(NSDictionary *)", 1)[1].split("performCopilotSpokenCommand:command", 1)[0]
 assert "reply(summary)" in receipt and "reply(result)" not in receipt
 assert "[ROBCopilotSearchEvidence summary:search]" in receipt and "![searchID isEqual:previousSearchID]" in receipt
 assert 'NSString *previousSearchID = [ROBWorkspaceSearch shared].lastReport[@"search_id"];' in dispatch
 for required in ["applyLoiterControl:arguments", "runCopilotPourPreviewWithCompletion:",
-                 "reviewCopilotAction:action", "sayAssistantStatus:cue", "assistantStatusInputSuppressed",
-                 "performCopilotCanPickupWithCompletion", "currentCampaign", "unavailableStates"]:
+                 "reviewCopilotAction:action", "sayCopilotCue:cue", "assistantStatusInputSuppressed",
+                 "startSpokenCopilotRoam", "currentCampaign", "unavailableStates"]:
     assert required in dispatch, required
+assert all(ui not in dispatch for ui in ["beginSheetModal", "NSAlert", "keyWindow"])
+assert "sendCue:cue" in dispatch and "sayCopilotCue:review.prompt" in dispatch
+trusted = controller.split("- (BOOL)acceptLocalMicrophoneAuthorization:", 1)[1].split("- (BOOL)shouldFinalize", 1)[0]
+assert controller.count("decisionFor:transcript") == 1 and "decisionFor:transcript" in trusted
 routine = (SOURCES / "ROBLeftArmTrial.swift").read_text().split("func performCopilotCanPickup(", 1)[1].split("func performNearbyCanGraspAndHold", 1)[0]
 for required in ['state["state"] as? String == "active"', 'state["targetCanCount"]', "!broker.standingCanCampaignMayHoldPayload", "performNearbyCanGraspAndHold"]:
     assert required in routine, required

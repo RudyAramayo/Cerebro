@@ -64,6 +64,11 @@ struct ROBTableRelayInitialEmptyEvidence {
 
 /// The operator decides on the controller; Cerebro owns execution and its
 /// measured result. No desktop alert, persisted grant, or per-waypoint prompt.
+/// Commands for which the native foreground voice review can grant one operation.
+enum ROBSpokenCopilotArmCommand: String {
+    case grab, search = "left_search_workspace", recycle = "left_recycle_can", pickup = "right_pickup_can"
+}
+
 @objcMembers final class ROBControllerArmApproval: NSObject {
     static let shared = ROBControllerArmApproval()
     static let supervisedRouteNotice = "Supervised taught route: by approving, confirm both arms are physically hanging at zero for a new session, the route is clear and grippers are empty for a greeting. Watch the arms even if camera visibility is poor; keep Stop + hold ready. Gripper calibration and closing still require a camera check."
@@ -318,7 +323,28 @@ struct ROBTableRelayInitialEmptyEvidence {
     var standingLocalCanCampaignActive: Bool { standingRecord().map { $0.completedTransfers < $0.canCount } ?? false }
     /// Object state is independent of permission. Startup jaw preparation and
     /// new campaign imports must not assume EMPTY after a crash or I/O loss.
+    private var spokenPickupPayloadURL: URL {
+        standingCanCampaignDirectory.appendingPathComponent("spoken-right-pickup-possible-payload")
+    }
+    private var spokenPickupMayHoldPayload: Bool {
+        var info = stat()
+        return lstat(spokenPickupPayloadURL.path, &info) == 0 || errno != ENOENT
+    }
+    @nonobjc func recordSpokenPickupClosure() throws {
+        precondition(Thread.isMainThread)
+        guard let p = pending, p.reviewedCopilot == .pickup, authorizationIsLive(p) else {
+            throw localApprovalError("The single-can spoken approval is no longer current.")
+        }
+        try writeStandingExclusive(Data(p.id.utf8), to: spokenPickupPayloadURL)
+    }
+    private func isSpokenPickupEmptyObservation(_ text: String) -> Bool {
+        guard pending == nil, spokenPickupMayHoldPayload else { return false }
+        let trimmed = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.range(of: #"^(?:(?:hey )?(?:rob|robot|robbie)[, ]+)?both grippers are empty[.!]?$"#,
+                             options: .regularExpression) != nil
+    }
     var standingCanCampaignMayHoldPayload: Bool {
+        if spokenPickupMayHoldPayload { return true }
         if FileManager.default.fileExists(atPath: standingStateURL.path) {
             guard let s = standingRecord(includeTerminal: true) else { return true }
             return standingMayHoldPayload(s)
@@ -924,6 +950,7 @@ struct ROBTableRelayInitialEmptyEvidence {
         var started: Date?
         let executionLimit: TimeInterval
         var voiceAuthorized = false
+        var reviewedCopilot: ROBSpokenCopilotArmCommand?
         var recycleMissionAuthorization: (() -> Bool)?
         var armSessionID: String? = nil
         var manualArmSessionID: String? = nil
@@ -970,6 +997,21 @@ struct ROBTableRelayInitialEmptyEvidence {
                  completion: @escaping (NSDictionary) -> Void) {
         request(action: "arm_operation", arguments: ["operation": operation, "arm": arm, "summary": summary],
                 summary: summary, execute: execute, cancel: cancel, completion: completion)
+    }
+
+    /// Called synchronously after the foreground recognizer has consumed the
+    /// operator's fresh challenge. Authority lives only on this new Pending.
+    @nonobjc func requestReviewedCopilotArm(_ command: ROBSpokenCopilotArmCommand, summary: String,
+        execute: @escaping (@escaping (NSDictionary) -> Void) -> Void, cancel: @escaping () -> Void,
+        completion: @escaping (NSDictionary) -> Void) {
+        guard !isPending else { completion(["status": "busy", "detail": status]); return }
+        guard localRecyclingApproval == nil, tableRelayApproval == nil else {
+            completion(["status": "busy", "detail": "A prepared local arm job already owns approval."]); return
+        }
+        let arm = command == .grab || command == .pickup ? "both" : "left"
+        request(action: "arm_operation", arguments: ["operation": command == .grab ? "grab" : "manual",
+                "arm": arm, "summary": summary], summary: summary, executionLimit: command == .grab ? 120 : 600,
+                reviewedCopilot: command, execute: execute, cancel: cancel, completion: completion)
     }
 
     /// A reviewed immutable ghost rendition remains bounded to three minutes.
@@ -1242,6 +1284,18 @@ struct ROBTableRelayInitialEmptyEvidence {
     /// suppression. Camera text, typed chat and model tool calls never enter it.
     func receiveSpokenAuthorization(_ text: String) -> Bool {
         precondition(Thread.isMainThread)
+        if isSpokenPickupEmptyObservation(text) {
+            do {
+                try prepareStandingDirectory()
+                try FileManager.default.removeItem(at: spokenPickupPayloadURL)
+                update("Operator observed empty grippers after the single pickup. No motion requested.")
+                announceApproval?("Empty-gripper observation recorded.")
+            } catch {
+                update("Could not record the empty-gripper observation. Possible payload remains held.")
+                announceApproval?("Could not record the observation.")
+            }
+            return true
+        }
         guard let p = pending, !p.awaitingLocalReceipt, p.started == nil, now().timeIntervalSince(p.created) < Self.operatorApprovalSeconds else { return false }
         guard let accepted = Self.spokenDecision(text) else { return false }
         if !accepted { cancel(reason: "Local spoken rejection; no new motion authorized."); return true }
@@ -1254,6 +1308,7 @@ struct ROBTableRelayInitialEmptyEvidence {
     /// recognizer FINAL result before granting anything. Continuous dictation
     /// otherwise may not finalize a short "yes" until its minute-long timeout.
     func isSpokenAuthorizationCandidate(_ text: String) -> Bool {
+        if isSpokenPickupEmptyObservation(text) { return true }
         guard let p = pending, !p.awaitingLocalReceipt, p.started == nil, now().timeIntervalSince(p.created) < Self.operatorApprovalSeconds else { return false }
         return Self.spokenDecision(text) != nil
     }
@@ -1402,6 +1457,7 @@ struct ROBTableRelayInitialEmptyEvidence {
 
     private func request(action: String, arguments: NSDictionary, summary: String, executionLimit: TimeInterval = 120,
                          recycleMissionAuthorization: (() -> Bool)? = nil,
+                         reviewedCopilot: ROBSpokenCopilotArmCommand? = nil,
                          allowArmSession: Bool = false,
                          allowManualArmSession: Bool = false,
                          localPanelGeneration: UInt64? = nil,
@@ -1453,6 +1509,12 @@ struct ROBTableRelayInitialEmptyEvidence {
                 startTimer(); beginAcceptedOperation(); return
             }
             revokeLocalApproval(reason: "A different operation or context replaced the exact recycling job.")
+        }
+        if let reviewedCopilot {
+            pending?.reviewedCopilot = reviewedCopilot
+            // A one-shot FINAL spoken review supplies neither a session nor a peer.
+            pending?.voiceAuthorized = true
+            startTimer(); beginAcceptedOperation(); return
         }
         if receiptOnly {
             update("Awaiting local user-session receipt for the exact recycling job: \(summary)")

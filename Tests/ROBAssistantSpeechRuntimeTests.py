@@ -20,7 +20,10 @@ def method(marker):
 
 methods = "\n".join(method(marker) for marker in [
     "- (BOOL)sayAssistantStatus:(NSString *)text completion:",
+    "- (BOOL)sayCopilotCue:(NSString *)text completion:",
+    "- (BOOL)sayCopilotReadback:(NSString *)text completion:",
     "- (void)finishAssistantStatusInputSuppression\n{",
+    "- (void)finishCopilotSpeechWhenReady:(NSUInteger)generation",
     "- (void)finishSpeechQueueIfIdle\n{",
     "- (void)cancelPendingSpeech\n{",
     "- (void)teardownSpeechRecognition\n{",
@@ -59,7 +62,9 @@ enum {AVSpeechBoundaryImmediate=0};
 @end
 @interface Sink:NSObject
 @property NSUInteger input,stop,approval,cloud,wake,appended;
+@property BOOL acceptsAuthorization;
 - (void)inputText:(NSString *)text;
+- (void)didRecognizeLocalMicrophoneText:(NSString *)text;
 - (void)didRecognizeLocalPriorityStop:(NSString *)text;
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text;
 - (BOOL)shouldFinalizeLocalMicrophoneAuthorization:(NSString *)text;
@@ -71,8 +76,9 @@ enum {AVSpeechBoundaryImmediate=0};
 @end
 @implementation Sink
 - (void)inputText:(NSString *)text {self.input++;}
+- (void)didRecognizeLocalMicrophoneText:(NSString *)text {self.input++;}
 - (void)didRecognizeLocalPriorityStop:(NSString *)text {self.stop++;}
-- (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text {self.approval++;return YES;}
+- (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text {self.approval++;return self.acceptsAuthorization;}
 - (BOOL)shouldFinalizeLocalMicrophoneAuthorization:(NSString *)text {return NO;}
 - (void)didCaptureAudioBuffer:(AVAudioPCMBuffer *)buffer {self.cloud++;}
 - (void)didFinishProcessingSpeech {self.wake++;}
@@ -82,9 +88,12 @@ enum {AVSpeechBoundaryImmediate=0};
 @end
 @interface Box:NSObject
 @property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,assistantStatusInputSuppressed;
+@property BOOL copilotSpeechStopOnly,copilotSpeechFinished;
+@property BOOL isLocalCopilotVoiceReady;
+@property(copy) void(^copilotSpeechCompletion)(BOOL);
 @property BOOL assistantStatusResumeRecognition,microphoneTapInstalled,recognizerStartInProgress;
 @property BOOL recognitionContainsSpeechOutput,speechQueueCancellationInProgress,localPriorityStopConsumed;
-@property NSUInteger assistantStatusGeneration,recognitionGeneration,localPriorityStopRecognitionGeneration,restarts;
+@property NSUInteger assistantStatusGeneration,recognitionGeneration,localPriorityStopRecognitionGeneration,restarts,deliveredLocalFinalGeneration;
 @property Sink *delegate,*speechRequest,*task;
 @property NSString *currentTextInput;
 @property NSTimer *debounceSpeechInputTimer;
@@ -93,6 +102,7 @@ enum {AVSpeechBoundaryImmediate=0};
 @property AVSpeechSynthesizer *avSpeechSynthesizer;
 - (BOOL)sayAssistantStatus:(NSString *)text completion:(void(^)(BOOL))completion;
 - (void)finishAssistantStatusInputSuppression;
+- (void)finishCopilotSpeechWhenReady:(NSUInteger)generation deadline:(NSTimeInterval)deadline completion:(void (^)(BOOL))completion;
 - (void)finishSpeechQueueIfIdle;
 - (void)cancelPendingSpeech;
 - (void)startRecognizer;
@@ -105,7 +115,7 @@ enum {AVSpeechBoundaryImmediate=0};
 - (instancetype)init {if((self=[super init])) {self.delegate=[Sink new];self.speechRequest=[Sink new];self.task=[Sink new];
  self.pendingSpeechUtterances=[NSMutableArray array];self.utteranceCompletions=[NSMapTable strongToStrongObjectsMapTable];
  self.avSpeechSynthesizer=[AVSpeechSynthesizer new];self.microphoneTapInstalled=YES;}return self;}
-- (void)startRecognizer {self.restarts++;self.speechRequest=[Sink new];self.task=[Sink new];}
+- (void)startRecognizer {self.restarts++;self.speechRequest=[Sink new];self.task=[Sink new];self.isLocalCopilotVoiceReady=YES;}
 - (void)enqueueSpeechUtterance:(AVSpeechUtterance *)utterance {self.isSpeaking=YES;[self.pendingSpeechUtterances addObject:utterance];}
 - (id)voiceForText:(NSString *)text {return nil;}
 __METHODS__
@@ -149,6 +159,34 @@ int main(){@autoreleasepool{
  CHECK(![busy sayAssistantStatus:@"Do not interrupt" completion:nil] && !busy.assistantStatusInputSuppressed);
  [busy cancelPendingSpeech];pump(0.1);CHECK(busy.delegate.wake==1);
  busy.hologramRecordingOwnsMicrophone=YES;CHECK(![busy sayAssistantStatus:@"Reject recording" completion:nil]);
+ Box *voice=[Box new];voice.recognitionGeneration=4;
+ CHECK(![voice sayCopilotCue:@"Please say Stop." completion:nil]);
+ __block NSUInteger replies=0;
+ CHECK([voice sayCopilotReadback:@"Wait for the check. Do not move. Then stop." completion:^(BOOL ok){if(ok) replies++;}]);
+ AVSpeechUtterance *spoken=voice.pendingSpeechUtterances.lastObject;
+ CHECK([spoken.speechString isEqual:@"pause for the check. remain still. Then halt."]);
+ CHECK(![voice sayAssistantStatus:@"another announcement" completion:nil]);
+ [voice processCapturedMicrophoneBuffer:mic];
+ CHECK(voice.speechRequest.appended==1 && voice.delegate.cloud==0);
+ [voice processLocalRecognitionTranscript:@"approve now" isFinal:YES generation:4];
+ CHECK(voice.delegate.approval==0 && voice.delegate.input==0);
+ [voice processLocalRecognitionTranscript:@"ROB stop" isFinal:NO generation:4];
+ CHECK(voice.delegate.stop==1);
+ [voice finishSpeechEventForSynthesizer:voice.avSpeechSynthesizer utterance:spoken finished:YES];pump(.1);
+ CHECK(replies==0 && voice.assistantStatusInputSuppressed);
+ voice.recognitionGeneration=5;
+ [voice processLocalRecognitionTranscript:@"yes proceed" isFinal:YES generation:5];
+ CHECK(voice.delegate.approval==0);
+ [voice processLocalRecognitionTranscript:@"wait" isFinal:NO generation:5];
+ CHECK(voice.delegate.stop==2);
+ pump(.5);CHECK(replies==1 && !voice.copilotSpeechStopOnly && voice.restarts==1);
+ [voice processLocalRecognitionTranscript:@"yes proceed" isFinal:YES generation:5];
+ CHECK(voice.delegate.approval==0);
+ [voice processLocalRecognitionTranscript:@"pick up the can" isFinal:NO generation:voice.recognitionGeneration];
+ [voice.debounceSpeechInputTimer fire];CHECK(voice.delegate.input==0);
+ [voice processLocalRecognitionTranscript:@"only describe the can" isFinal:YES generation:voice.recognitionGeneration];
+ [voice processLocalRecognitionTranscript:@"only describe the can" isFinal:YES generation:voice.recognitionGeneration];
+ CHECK(voice.delegate.input==1 && voice.delegate.approval==1);
  NSLog(@"PASS %lu assistant speech checks: both input sinks, stale transcripts, cancellation, overlapping tails, wake state and normal Stop; inert audio only",(unsigned long)checks);
  return 0;
 }}

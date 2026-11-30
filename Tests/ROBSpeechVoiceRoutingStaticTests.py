@@ -56,7 +56,16 @@ def main():
 
     # Every active utterance path—including sentence-paced stage delivery—must
     # pass through the same per-text router.
-    assert SPEECH_SOURCE.count("utterance.voice = [self voiceForText:") == 4
+    for entry in (
+        "- (void)sayItIfNotQueued:",
+        "- (void)sayIt:(NSString *)stringToSpeak completion:",
+        "- (BOOL)sayAssistantStatus:",
+        "- (BOOL)sayCopilotCue:",
+        "- (void)sayPersonalityText:",
+        "- (void)sayStageShowText:",
+    ):
+        assert "voiceForText:" in objective_c_method(SPEECH_SOURCE, entry, implementation_start), entry
+    assert "sayCopilotCue:" in objective_c_method(SPEECH_SOURCE, "- (BOOL)sayCopilotReadback:", implementation_start)
     greeting = objective_c_method(SPEECH_SOURCE, "sayAnimationGreeting:", implementation_start)
     assert "voiceForText:text" in greeting
     assert "dispatch_async" not in greeting, "Stop must not race a deferred greeting enqueue"

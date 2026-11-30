@@ -9,6 +9,8 @@ import AppKit
 
 /// Maintains the existing settings-tab identity across upgrades.
 @objcMembers public final class ROBGeminiSettingsViewController: NSViewController {
+    private let groupField = NSTextField()
+    private let groupStatus = NSTextField(wrappingLabelWithString: "")
     public weak var controlDelegate: ROBGeminiRuntimeControlDelegate?
 
     public init(robAI: ROBAI) {
@@ -21,11 +23,22 @@ import AppKit
         let heading = NSTextField(labelWithString: "Astra Copilot")
         heading.font = .boldSystemFont(ofSize: 19)
         let description = NSTextField(wrappingLabelWithString:
-            "Astra uses your signed-in ChatGPT account through Codex. Send an operator message to request a native robot routine. The copilot window lets you include one front-camera image with a message.")
+            "Astra uses your signed-in ChatGPT account through Codex. Say ROB followed by your request. Cerebro reads proposed motion aloud and listens for your answer. Say ROB stop to request an immediate hold.")
         let retired = NSTextField(wrappingLabelWithString:
             "Gemini Live and OpenAI Realtime are disabled. Saved API keys and previous microphone or camera settings cannot open either connection.")
         let open = NSButton(title: "Open Astra Copilot", target: self, action: #selector(openCopilot))
-        let stack = NSStackView(views: [heading, description, open, retired])
+        let groupLabel = NSTextField(labelWithString: "Filming group")
+        groupLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        groupField.placeholderString = "Exact iMessage group name"
+        groupField.stringValue = ROBCopilotFilmingNotice.configuredName
+        groupField.setAccessibilityLabel("Filming group")
+        groupField.widthAnchor.constraint(equalToConstant: 245).isActive = true
+        let verify = NSButton(title: "Verify Group", target: self, action: #selector(verifyGroup(_:)))
+        let row = NSStackView(views: [groupField, verify])
+        groupStatus.stringValue = ROBCopilotFilmingNotice.configured
+            ? "Group saved. Cerebro checks the destination again when it sends the filming notice."
+            : "Before requesting motion, verify the group that should receive the filming notice."
+        let stack = NSStackView(views: [heading, description, open, groupLabel, row, groupStatus, retired])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
@@ -41,6 +54,17 @@ import AppKit
         view = content
     }
     public func refreshSettings() { loadViewIfNeeded() }
+
+    @objc private func verifyGroup(_ button: NSButton) {
+        button.isEnabled = false
+        groupField.isEnabled = false
+        ROBCopilotFilmingNotice.configure(group: groupField.stringValue) { [weak self] ok in
+            button.isEnabled = true
+            self?.groupField.isEnabled = true
+            self?.groupStatus.stringValue = ok ? "Group verified and saved." :
+                "Group could not be verified. Check the exact name and Messages Automation permission. The saved destination is unchanged."
+        }
+    }
 
     @objc private func openCopilot() {
         NotificationCenter.default.post(name: Notification.Name("ROBAstraCopilotShowRequested"), object: nil)

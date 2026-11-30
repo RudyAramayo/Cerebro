@@ -15,6 +15,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
     private let includeCamera = NSButton(checkboxWithTitle: "Include Front Camera", target: nil, action: nil)
     private let submit = NSButton(title: "Send to Astra", target: nil, action: nil)
     private let interrupt = NSButton(title: "Stop Turn", target: nil, action: nil)
+    private let voiceStatus = NSTextField(wrappingLabelWithString: ROBCopilotMotionReview.currentStatus)
     private let status = NSTextField(wrappingLabelWithString: "Ready for a command.")
     private var pending: UUID?
 
@@ -27,14 +28,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
                 ai.sendCopilotText(text, includeFrontCamera: camera, completion: reply)
             }, cancel: { [weak ai] in ai?.cancelCopilot() }, stopRobot: {
                 NotificationCenter.default.post(name: .init("ROBAstraCopilotOperatorStop"), object: nil)
-            }, openDesktop: { draft, completion in
-                let workspace = NSWorkspace.shared
-                guard let application = workspace.urlForApplication(withBundleIdentifier: "com.openai.codex"),
-                      let link = desktopDraftURL(draft) else { completion(false); return }
-                workspace.open([link], withApplicationAt: application, configuration: .init()) { _, error in
-                    DispatchQueue.main.async { completion(error == nil) }
-                }
-            })
+            }, openDesktop: openDesktopDraft)
             current?.close()
             panel.aiOwner = ai
             current = panel
@@ -42,6 +36,16 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         current?.showWindow(nil)
         current?.window?.makeKeyAndOrderFront(nil)
         current?.focusCommand()
+    }
+
+    @objc(openDesktopDraft:completion:)
+    static func openDesktopDraft(_ draft: String, completion: @escaping (Bool) -> Void) {
+        let workspace = NSWorkspace.shared
+        guard let application = workspace.urlForApplication(withBundleIdentifier: "com.openai.codex"),
+              let link = desktopDraftURL(draft) else { completion(false); return }
+        workspace.open([link], withApplicationAt: application, configuration: .init()) { _, error in
+            DispatchQueue.main.async { completion(error == nil) }
+        }
     }
 
     static func desktopDraftURL(_ draft: String) -> URL? {
@@ -62,26 +66,31 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         self.cancel = cancel
         self.stopRobot = stopRobot
         self.openDesktop = openDesktop
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 510),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 590),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "ChatGPT Copilot"
-        window.minSize = NSSize(width: 585, height: 465)
+        window.minSize = NSSize(width: 585, height: 525)
         window.isReleasedWhenClosed = false
         buildInterface()
         NotificationCenter.default.addObserver(self, selector: #selector(receivedNativeReceipt(_:)),
             name: Notification.Name("ROBAstraCopilotNativeReceipt"), object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateVoiceStatus), name: .init("ROBCopilotVoiceStatusChanged"), object: nil)
         window.center()
     }
 
     required init?(coder: NSCoder) { nil }
 
+    @objc private func updateVoiceStatus() {
+        voiceStatus.stringValue = ROBCopilotMotionReview.currentStatus
+    }
+
     private func buildInterface() {
         guard let content = window?.contentView else { return }
         let title = NSTextField(labelWithString: "ChatGPT Copilot")
         title.font = .systemFont(ofSize: 24, weight: .semibold)
-        let introduction = NSTextField(wrappingLabelWithString: "Send a command to Astra with your ChatGPT account. Add a front-camera still when your request depends on what ROB can see.")
+        let introduction = NSTextField(wrappingLabelWithString: "Say “ROB” followed by your request. Cerebro reads each proposed movement aloud. You can also type a request below.")
         introduction.textColor = .secondaryLabelColor
         let commandLabel = NSTextField(labelWithString: "Command")
         commandLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
@@ -104,7 +113,12 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         includeCamera.toolTip = "Share one current image with ChatGPT on this send"
         let actions = NSStackView(views: [submit, interrupt, stop, desktop])
         actions.spacing = 8
-        let stack = NSStackView(views: [title, introduction, history, commandLabel, input, includeCamera, actions, status])
+        let voiceLabel = NSTextField(labelWithString: "Voice commands")
+        voiceLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        voiceStatus.maximumNumberOfLines = 4
+        voiceStatus.lineBreakMode = .byTruncatingTail
+        voiceStatus.setAccessibilityLabel("Voice status")
+        let stack = NSStackView(views: [title, introduction, voiceLabel, voiceStatus, history, commandLabel, input, includeCamera, actions, status])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -118,6 +132,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
             introduction.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            voiceStatus.widthAnchor.constraint(equalTo: stack.widthAnchor),
             history.widthAnchor.constraint(equalTo: stack.widthAnchor),
             history.heightAnchor.constraint(greaterThanOrEqualToConstant: 75),
             input.widthAnchor.constraint(equalTo: stack.widthAnchor),

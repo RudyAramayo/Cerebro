@@ -362,6 +362,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
     @nonobjc private var activePreviewedCanGrasp: ROBWorkspaceLocatedObject?
     private var graspBeforeDestination = false
     private var activeGraspBeforeDestination = false
+    private var activeSpokenMeasuredPickup = false
     private var activeCanGraspAndHold:Bool {activePreviewedCanGrasp != nil || activeGraspBeforeDestination}
     /// Neck-only preparation is part of this native user-started task. It
     /// reserves the camera view without granting any arm or jaw dispatch.
@@ -855,6 +856,27 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
         performImpl(requestedCommand,target:target,localReceiptOnly:false,completion:completion)
     }
 
+    @nonobjc func performReviewedCopilotCommand(_ scope: ROBSpokenCopilotArmCommand,
+        completion: @escaping (NSDictionary) -> Void) {
+        let command: String
+        switch scope {
+        case .search, .recycle: command = scope.rawValue
+        case .pickup:
+            let broker = ROBControllerArmApproval.shared
+            guard !broker.standingLocalCanCampaignActive, !broker.standingCanCampaignMayHoldPayload,
+                  !isRunning, !graspBeforeDestination, previewedCanGrasp == nil,
+                  !nominalEmptyCommissioningStepEnabled, !nominalModelAssumedSelfEnabled,
+                  !oneDegreeEmptyCalibrationStepEnabled, !sourcePixelSelfReviewEnabled,
+                  !holdAfterInitialEmptyLiftEnabled, !approachCanThenHoldEnabled, !approachUnknownAdvisoryEnabled else {
+                completion(["status": "blocked", "detail": "Resolve the current arm task, campaign or payload first."]); return
+            }
+            command = "right_recycle_can"
+        case .grab:
+            completion(["status": "rejected", "detail": "Paired arm grip belongs to the paired coordinator."]); return
+        }
+        performImpl(command, target: "", localReceiptOnly: false, reviewedCopilot: scope, completion: completion)
+    }
+
     /// Dedicated local Sandbox action; ordinary model/controller commands do
     /// not enter this lane by naming a task or by decoding a saved proposal.
     @nonobjc var sourcePixelSelfReviewStatus:NSDictionary {
@@ -1132,7 +1154,8 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
     }
 
     private func performImpl(_ requestedCommand:String,target:String,localReceiptOnly:Bool,
-        missionAuthorization:(()->Bool)?=nil,completion:@escaping(NSDictionary)->Void) {
+        missionAuthorization:(()->Bool)?=nil, reviewedCopilot: ROBSpokenCopilotArmCommand? = nil,
+        completion:@escaping(NSDictionary)->Void) {
         precondition(Thread.isMainThread)
         guard Self.commands.contains(requestedCommand) else { completion(["status": "rejected"]); return }
         // Normalize shared task semantics only after preserving physical identity.
@@ -1245,9 +1268,13 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
             : ""
         let cameraAdvisorySummary=campaignSummary + pickupSummary + (previewedCanGrasp == nil ? "" :
             " THIS INVOCATION ENDS AT HOLD: reobserve the previewed near-right can, query current gripper calibration and open while stationary at the current held pose, approach, grip gently and perform the checked short verification lift. Missing calibration requires separate empty-jaw setup away from objects; preparation never closes beside the can. No bucket search, carry, payload release, return or next can; ZERO transfers. The old preview is an identity hint, never a replayed motion path.")
-        let humanCheckedSummary=localReceiptOnly && approachCanThenHoldEnabled
+        let nativeSummary=localReceiptOnly && approachCanThenHoldEnabled
             ? approvedSummary+" Human policy \(Self.approachHumanPolicyRevision): actual native hand/person observations are checked against EVERY full sampled arm/jaw route with at least50mm model allowance plus100mm human buffer. Analysis failure/unlocalized regions, overlap, or visible people with any hidden/off-image arm corridor HOLD. No depth-only dismissal of an overlapping person. Only this EMPTY open-jaw approach; no grip/carry exemption. No assertion about invisible people."
             : cameraAdvisorySummary
+        let spokenPickup = reviewedCopilot == .pickup
+        let humanCheckedSummary = spokenPickup
+            ? "One foreground-authorized physical RIGHT empty-can pickup. Stabilize both arms, search with the neck camera, require fresh measured can geometry and verified camera registration. From calibrated empty jaws, perform one collision-checked approach, gentle grip and short verification lift ending in hold. No carry, release, estimated registration or standing permission."
+            : nativeSummary
         if Self.neckOnlyCommands.contains(command) || command == "left_relax" {
             update(command == "left_relax" ? "Returning the empty left arm to hanging" : "Starting local neck-camera inspection")
             start(command, summary: action, limit: limit, completion: completion)
@@ -1259,7 +1286,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
             self?.localReceiptEvidence = localReceiptOnly ? ROBControllerArmApproval.shared.activeLocalRecyclingApprovalEvidence : nil
             self?.localReceiptContextIdentity = localReceiptOnly ? self?.currentLocalRecyclingContextIdentity() : nil
             self?.jawIntensity = intensity
-            self?.start(command, summary: humanCheckedSummary, limit: limit, completion: done)
+            self?.start(command, summary: humanCheckedSummary, limit: limit, spokenPickup: spokenPickup, completion: done)
         }
         let cancel = { [weak self] in
             self?.captureActualCampaignInterruption()
@@ -1268,7 +1295,10 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
         let finished: (NSDictionary) -> Void = { [weak self] result in
             self?.update(result["detail"] as? String ?? "Left-arm operation ended"); completion(result)
         }
-        if let missionAuthorization {
+        if let reviewedCopilot {
+            ROBControllerArmApproval.shared.requestReviewedCopilotArm(reviewedCopilot, summary: humanCheckedSummary,
+                execute: execute, cancel: cancel, completion: finished)
+        } else if let missionAuthorization {
             ROBControllerArmApproval.shared.requestRecycleMissionTask(summary:cameraAdvisorySummary,
                 authorization:missionAuthorization,execute:execute,cancel:cancel,completion:finished)
         } else if localReceiptOnly {
@@ -1880,7 +1910,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
         return result
     }
 
-    private func start(_ command: String, summary: String, limit: Double,
+    private func start(_ command: String, summary: String, limit: Double, spokenPickup: Bool = false,
                        completion: @escaping (NSDictionary) -> Void) {
         let id = UUID()
         // Reserve both physical arms so another controller cannot move the
@@ -1906,7 +1936,8 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
         activeApproachCanThenHold = localReceiptCommand != nil && approachCanThenHoldEnabled
         activeHoldAfterInitialEmptyLift = localReceiptCommand != nil && holdAfterInitialEmptyLiftEnabled
         activePreviewedCanGrasp = localReceiptCommand == "right_recycle_cans" ? previewedCanGrasp : nil
-        activeGraspBeforeDestination = localReceiptCommand == "right_recycle_cans" && graspBeforeDestination
+        activeSpokenMeasuredPickup = spokenPickup
+        activeGraspBeforeDestination = spokenPickup || (localReceiptCommand == "right_recycle_cans" && graspBeforeDestination)
         heldGripperReadyGeneration = nil
         initialEmptyLiftHeldEvidence = nil
         collisionMap = command == "left_estimated_calibration" ? activeEstimated?.map : nil
@@ -1916,7 +1947,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
         localReceiptHeldNeckIdentity=nil;localReceiptPerceptionFailure=false;sceneHold = [:];heldFeedbackModels = [:];localCampaignRecoveryReason=nil
         passiveFeedbackPauseStarted=nil;lastHeldFeedbackDiagnostic=nil
         emptyOpeningInProgress=false;emptyHoldCameraPauseStarted=nil;emptyHoldCameraPausePositions=nil;emptyHoldCameraPauseSequence=0
-        activeCommand = command;activeNominalRetreat=nil;activeOneDegreeCalibration=nil; recyclingCan=nil; lastVisualGraspEvidence=nil; movingTargetReplansRemaining=activeApproachCanThenHold ? 0:1; recyclingGripDispatched=false; recyclingReadyEstablished=false; inactiveWorkspaceSearch = false; interactionStage = ""; readinessConfirmed = false; taskJawTarget = nil
+        activeCommand = command;activeNominalRetreat=nil;activeOneDegreeCalibration=nil; recyclingCan=nil; lastVisualGraspEvidence=nil; movingTargetReplansRemaining=activeApproachCanThenHold || spokenPickup ? 0:1; recyclingGripDispatched=false; recyclingReadyEstablished=false; inactiveWorkspaceSearch = false; interactionStage = ""; readinessConfirmed = false; taskJawTarget = nil
         lastRecordingPath = ""; sampleCount = 0; peakJump = 0;servoTelemetryHistory=[];servoEvidenceWriteError=nil;taskOpeningCommandAtMilliseconds=nil
         currentSpikeCompletionTask?.cancel();currentSpikeCompletionTask=nil
         currentSpikeEvidence=nil;previousCurrentEvidence=nil;currentSpikeEvidencePath="";currentSpikeEvidenceWriteError=nil
@@ -1949,6 +1980,12 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
     private func check() throws {
         try Task.checkCancellation()
         if let failure { throw ROBArmRoutineError.blocked(failure) }
+        if activeSpokenMeasuredPickup {
+            let broker = ROBControllerArmApproval.shared
+            guard !broker.standingLocalCanCampaignActive, recyclingGripDispatched || !broker.standingCanCampaignMayHoldPayload else {
+                throw ROBArmRoutineError.blocked("A campaign or unresolved payload replaced the one-shot pickup scope.")
+            }
+        }
         if localReceiptCommand != nil {
             guard activeApproachUnknownAdvisory==approachUnknownAdvisoryEnabled else {throw ROBArmRoutineError.blocked("The frozen UNKNOWN advisory option changed.")}
             guard activeApproachCanThenHold==approachCanThenHoldEnabled,!activeApproachCanThenHold || !recyclingGripDispatched else {throw ROBArmRoutineError.blocked("The frozen open-jaw approach option changed or a grip was observed; no further travel is permitted.")}
@@ -2962,7 +2999,10 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
             // Empty preparation depends on workspace clearance, not on a
             // detected/stationary can or bucket. Acquire targets from the
             // current measured pose after any independently checked lift.
-            if physicalSide == "right" { try await prepareRightRecyclingSceneHolds(allowDeferredJawSetup:!activeHoldAfterInitialEmptyLift) }
+            if activeSpokenMeasuredPickup && !ROBGripperStartupCalibration.shared.calibrationReady(forArm: arm) {
+                throw ROBArmRoutineError.blocked("A spoken pickup needs current empty-jaw calibration before the search.")
+            }
+            if physicalSide == "right" { try await prepareRightRecyclingSceneHolds(allowDeferredJawSetup:!activeHoldAfterInitialEmptyLift && !activeSpokenMeasuredPickup) }
             let model = try workspaceModel()
             if let preparation = try await prepareRecyclingBeforeTargetSearch(model:model) {return preparation}
             q = try measured().positionsRadians.map(\.doubleValue)
@@ -3024,7 +3064,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                         "workspace_search": ROBWorkspaceSearch.shared.lastReport]
                 }
             }
-            guard let can = objects[.can],objects[.orangeBucket] != nil || localReceiptCommand != nil else {
+            guard let can = objects[.can],objects[.orangeBucket] != nil || localReceiptCommand != nil || activeSpokenMeasuredPickup else {
                 let report = ROBWorkspaceSearch.shared.lastReport
                 let visible = report["visually_confirmed"] as? [String] ?? []
                 let detail = objects[.orangeBucket] == nil && visible.contains("orangeBucket")
@@ -3053,6 +3093,9 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                     throw ROBArmRoutineError.blocked("The EMPTY corridor approach requires existing startup gripper readiness; it does not exempt unreviewed jaw calibration.")
                 }
                 if !activeHoldAfterInitialEmptyLift,!usesHeldCanPreparation,!ROBGripperStartupCalibration.shared.calibrationReady(forArm:arm) {
+                    if activeSpokenMeasuredPickup {
+                        throw ROBArmRoutineError.blocked("Empty-jaw calibration changed during the spoken pickup.")
+                    }
                     _ = try await parkEmptyArmForSearch(q)
                     try await beginHeldSceneObservation()
                     if localReceiptCommand != nil {jawSetupDispatchUncertain=true}
@@ -3064,6 +3107,13 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                 }
                 guard let map = collisionMap, let sections = can.sections, sections.valid else {
                     throw ROBArmRoutineError.blocked("Measure the complete can and current environment before planning a payload sweep.")
+                }
+                let spokeForMeasuredPickup = activeSpokenMeasuredPickup
+                if spokeForMeasuredPickup {
+                    guard let registration = map.registrationID, can.registrationID == registration,
+                          sections.shapePriorEvidence == nil, sections.surfaceToAxisOffsetMeters != nil else {
+                        throw ROBArmRoutineError.blocked("The requested one-can pickup needs fresh measured registration and measured can geometry.")
+                    }
                 }
                 try await prepareLocalCanObservationView(can,map:map)
                 if usesHeldCanPreparation {try await prepareHeldCanGripper(model:model,map:map)}
@@ -3100,7 +3150,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                         destinationAdmissionFailure="The assumed opening does not contain the can plus the trial allowance."
                     }
                 }
-                if bucket==nil {
+                if bucket==nil && !spokeForMeasuredPickup {
                     guard visual != nil else {throw ROBArmRoutineError.blocked("A complete transfer needs a freshly confirmed bucket opening.")}
                     destinationAdmissionFailure="The bucket opening is not admitted."
                 }
@@ -3118,9 +3168,14 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                             estimatedCameraProjectionIdentity:map.estimatedCameraProjectionIdentity),rearwardJoint1Radians:rearward)
                     }
                     let plan:ROBCanGrabPreview
-                    var graspHold=visual != nil || forceGraspHold || destinationFailure != nil
-                    var holdReason=destinationFailure ?? "The complete transfer route was not admitted."
-                    if graspHold {guard visual != nil else {throw ROBArmRoutineError.blocked("A partial grasp-and-hold needs the exact active local visual trial.")};plan=try preview(nil)}
+                    var graspHold=spokeForMeasuredPickup || visual != nil || forceGraspHold || destinationFailure != nil
+                    var holdReason=spokeForMeasuredPickup ? "One registered grasp and verification lift only." : destinationFailure ?? "The complete transfer route was not admitted."
+                    if graspHold {
+                        guard visual != nil || spokeForMeasuredPickup else {
+                            throw ROBArmRoutineError.blocked("No scoped grant for a standalone grasp and hold.")
+                        }
+                        plan=try preview(nil)
+                    }
                     else {do {plan=try preview(bucket)}catch {
                         guard visual != nil else {throw error}
                         graspHold=true;holdReason=error.localizedDescription;plan=try preview(nil)
@@ -3163,7 +3218,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                     let raw = try ROBLeftGestureCompiler.compile(kind:kind,name:operationName,
                         poses:body.map(\.pose),model:model,baseline:planningStart,generation:session,recyclingActions:actions,
                         recyclingParameters:recyclingParameters,workspaceApproachPlan:entry,collisionMap:map,
-                        collisionSceneID:map.sceneID,collisionCameraGeneration:camera,visualCalibrationTrial:visual,nowMilliseconds:now)
+                        collisionSceneID:map.sceneID,collisionCameraGeneration:camera,visualCalibrationTrial:visual,registeredPickup:spokeForMeasuredPickup,nowMilliseconds:now)
                     guard sections.surfaceToAxisOffsetMeters != nil || (visual != nil && sections.shapePriorEvidence?.valid==true),
                           let grip=raw.steps.firstIndex(where:{$0.jawAction == .grip}),
                           let prepared=raw.steps.firstIndex(where:{$0.jawAction == .prepare}),
@@ -3197,12 +3252,12 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                             generation:session,sceneID:map.sceneID,cameraGeneration:camera,nowMilliseconds:now,trial:visual,payload:payload,intentionalContact:contact)
                     } else {
                         review=try ROBWorkspaceCollisionPlan.review(baseline:raw.baseline,steps:raw.steps,map:map,model:model,
-                            generation:session,sceneID:map.sceneID,cameraGeneration:camera,nowMilliseconds:now,payload:payload,intentionalContact:contact)
+                            generation:session,sceneID:map.sceneID,cameraGeneration:camera,nowMilliseconds:now,payload:payload,intentionalContact:contact,registeredPickup:spokeForMeasuredPickup)
                     }
                     return try ROBLeftGestureCompiler.compile(kind:kind,name:raw.name,poses:raw.poses,model:model,
                         baseline:planningStart,generation:session,id:raw.id,recyclingActions:actions,
                         recyclingParameters:recyclingParameters,workspaceCollisionPlan:review,workspaceApproachPlan:entry,
-                        collisionMap:map,collisionSceneID:map.sceneID,collisionCameraGeneration:camera,visualCalibrationTrial:visual,nowMilliseconds:now)
+                        collisionMap:map,collisionSceneID:map.sceneID,collisionCameraGeneration:camera,visualCalibrationTrial:visual,registeredPickup:spokeForMeasuredPickup,nowMilliseconds:now)
                     }
                     var lastFailure:Error=ROBGhostMotionError.blocked("No collision-free corkscrew entry was found.")
                     for rearward in [0.24,0.16,0.32] {
@@ -5025,6 +5080,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
         let payload = proposal.workspaceCollisionPlan?.payload
         let visual=proposal.workspaceCollisionPlan?.context.visualTrial
         let recycling=["recycling","recycling_grasp_hold"].contains(proposal.kind)
+        let registeredPickup = activeSpokenMeasuredPickup && proposal.kind == "recycling_grasp_hold"
         if let visual {try requireLiveVisualTrial(visual,map:map,model:model)}
         let reviewTime = Date().timeIntervalSince1970*1000
         _ = try await Task.detached(priority:.userInitiated) {
@@ -5034,7 +5090,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                         cameraGeneration:camera,nowMilliseconds:reviewTime,trial:visual)
                 }else{
                     try frozen.validate(map:map,model:model,generation:session,sceneID:map.sceneID,
-                        cameraGeneration:camera,nowMilliseconds:reviewTime)
+                        cameraGeneration:camera,nowMilliseconds:reviewTime,registeredPickup:registeredPickup)
                 }
             }
             if let visual {
@@ -5044,7 +5100,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
             }
             return try ROBWorkspaceCollisionPlan.review(baseline:proposal.baseline,steps:proposal.steps,map:map,model:model,
                 generation:session,sceneID:map.sceneID,cameraGeneration:camera,nowMilliseconds:reviewTime,payload:payload,
-                intentionalContact:proposal.workspaceCollisionPlan?.intentionalContact)
+                intentionalContact:proposal.workspaceCollisionPlan?.intentionalContact,registeredPickup:registeredPickup)
         }.value
         var carrying = false
         var visualContext: ROBRecyclingVisualInspection.Context?
@@ -5088,7 +5144,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                     sceneID:map.sceneID,cameraGeneration:camera,nowMilliseconds:now,payload:payload,
                     intentionalContact:proposal.workspaceCollisionPlan?.intentionalContact,
                     contactStepIndex:proposal.workspaceCollisionPlan?.intentionalContact == nil ? nil : index,
-                    carryingAtStart:carrying)
+                    carryingAtStart:carrying,registeredPickup:registeredPickup)
             }.value
             let dispatchReview = ROBReviewedArmDispatchStart(proposalID:proposal.id,index:index,generation:session,
                 mapFingerprint:map.fingerprint,positions:q,sequence:reviewedSample.sequence,
@@ -5132,7 +5188,10 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                     visualContext=try await ROBRecyclingVisualInspection.begin(model:model,can:can,gatewayArm:arm,check:{try self.check()})
                 }
             }
-            if step.jawAction == .grip,recycling { recyclingGripDispatched=true }
+            if step.jawAction == .grip, recycling {
+                if registeredPickup { try ROBControllerArmApproval.shared.recordSpokenPickupClosure() }
+                recyclingGripDispatched = true
+            }
             if let action = step.jawAction { try await taskJaw(action, at: step.positions) }
             if step.jawAction == .grip { carrying = true }
             if step.jawAction == .release { carrying = false }

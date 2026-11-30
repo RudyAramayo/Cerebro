@@ -32,6 +32,8 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 
 @optional
 - (void)didRecognizeLocalPriorityStop:(NSString *)transcript;
+/// Exactly one clean final transcript, captured by the on-device recognizer.
+- (void)didRecognizeLocalMicrophoneText:(NSString *)transcript;
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)transcript;
 - (BOOL)shouldFinalizeLocalMicrophoneAuthorization:(NSString *)transcript;
 - (void)didCaptureAudioBuffer:(AVAudioPCMBuffer *)buffer;
@@ -46,6 +48,9 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 @property (atomic, assign) BOOL isSpeaking;
 /// Assistant announcements temporarily suppress both microphone consumers.
 @property (atomic, readonly) BOOL assistantStatusInputSuppressed;
+/// Availability of this Mac's on-device microphone recognizer, not speaker identity.
+@property (nonatomic, readonly, getter=isLocalCopilotVoiceReady) BOOL localCopilotVoiceReady;
+@property (nonatomic, readonly, copy) NSDictionary *copilotVoiceInputDiagnostics;
 
 @property (readwrite, retain) NSString *emotion;
 @property (readwrite, retain) NSMutableArray *commands;
@@ -64,6 +69,10 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 - (void)sayIt:(NSString *)stringToSpeak completion:(void (^ _Nullable)(BOOL finished))completion;
 /// Main-thread, local speech only. Never routes text to Gemini or authorization.
 - (BOOL)sayAssistantStatus:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
+/// These local utterances preserve the microphone's priority Stop lane. Completion
+/// runs after the speaker tail and restoration of a fresh recognition request.
+- (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
+- (BOOL)sayCopilotCue:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
 - (void)sayPersonalityText:(NSString *)text provider:(NSString *)provider completion:(void (^ _Nullable)(BOOL finished))completion;
 /// Stage delivery keeps normal ROB speech responsive while adding a small
 /// punctuation-aware pause between sentences and before the next show cue.

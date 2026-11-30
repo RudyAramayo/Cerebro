@@ -72,6 +72,7 @@ typedef NS_ENUM(NSInteger, ROBNeckCommandDisposition) {
 /// Last automatic-discovery result shown by the optional Settings UI. Serial
 /// discovery and reconnect do not depend on either popup being instantiated.
 @property (atomic, readonly, copy) NSString *baseSerialStatusText;
+@property (nonatomic, readonly) BOOL basePortConnected;
 @property (atomic, readonly, copy) NSString *maestroSerialStatusText;
 
 /// Mini Maestro 24 output-ramp settings. A nonzero speed and acceleration are

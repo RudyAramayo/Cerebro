@@ -481,6 +481,8 @@ typedef enum : NSUInteger {
 
 @implementation ROBSerialBox
 
+- (BOOL)basePortConnected { return serialFileDescriptor_base >= 0; }
+
 
 - (instancetype)init
 {

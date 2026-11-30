@@ -363,6 +363,34 @@ enum ROBArmRoutineError: LocalizedError {
     }
 
     func performCommand(_ command: String, target: String, completion: @escaping (NSDictionary) -> Void) {
+        performCommand(command, target: target, reviewedCopilot: nil, completion: completion)
+    }
+
+    /// Only the foreground final-microphone proposal callback uses this route.
+    @objc(performCopilotSpokenCommand:target:completion:)
+    func performCopilotSpokenCommand(_ command: String, target: String, completion: @escaping (NSDictionary) -> Void) {
+        precondition(Thread.isMainThread)
+        guard let reviewed = ROBSpokenCopilotArmCommand(rawValue: command), target.utf8.count <= 160,
+              reviewed == .grab || target.isEmpty else {
+            completion(["status": "rejected", "detail": "Unsupported spoken arm command or target."]); return
+        }
+        let broker = ROBControllerArmApproval.shared
+        let campaign = broker.standingLocalCanCampaignState
+        if let state = campaign?["state"] as? String,
+           ["paused", "executing", "recovering", "waiting_for_intervention", "blocked"].contains(state) {
+            completion(["status": "blocked", "detail": "A can campaign is paused or occupied."]); return
+        }
+        if reviewed != .search && broker.standingCanCampaignMayHoldPayload {
+            completion(["status": "blocked", "detail": "An unresolved payload may be held."]); return
+        }
+        if reviewed == .pickup, broker.standingLocalCanCampaignActive {
+            ROBLeftArmTrial.shared.performCopilotCanPickup(completion: completion); return
+        }
+        performCommand(command, target: target, reviewedCopilot: reviewed, completion: completion)
+    }
+
+    private func performCommand(_ command: String, target: String, reviewedCopilot: ROBSpokenCopilotArmCommand?,
+                                completion: @escaping (NSDictionary) -> Void) {
         precondition(Thread.isMainThread)
         if command == "manual_arm_session" {
             cancel(reason: "Operator requested a manual arm session")
@@ -393,6 +421,11 @@ enum ROBArmRoutineError: LocalizedError {
         }
         if ROBGripperStartupCalibration.shared.isRunning {
             completion(["status": "busy", "detail": ROBGripperStartupCalibration.shared.status]); return
+        }
+        if let reviewedCopilot, reviewedCopilot != .grab {
+            ROBLeftArmTrial.shared.statusChanged = { [weak self] in self?.setStatus($0) }
+            ROBLeftArmTrial.shared.performReviewedCopilotCommand(reviewedCopilot, completion: completion)
+            return
         }
         if ROBLeftArmTrial.commands.contains(command) {
             ROBLeftArmTrial.shared.statusChanged = { [weak self] in self?.setStatus($0) }
@@ -436,17 +469,24 @@ enum ROBArmRoutineError: LocalizedError {
             summary += " Inspection camera pans 10° \(inspectionPan < 0 ? "right" : "left")."
         }
         summary += " " + ROBControllerArmApproval.supervisedRouteNotice
-        setStatus("Awaiting Vision Pro or iPhone approval: \(summary)")
-        ROBControllerArmApproval.shared.request(operation: rendition == nil ? command : "gesture", arm: "both", summary: summary,
-            execute: { [weak self] done in
-                guard let self else { done(["status": "cancelled", "detail": "Arm runtime closed."]); return }
-                self.performAuthorizedCommand(command, target: target, rendition: rendition,
-                    inspectionPanDegrees: inspectionPan, completion: done)
-            }, cancel: { [weak self] in self?.cancelAuthorized(reason: "Controller cancelled or disconnected") },
-            completion: { [weak self] result in
-                if self?.isRunning != true { self?.setStatus(result["detail"] as? String ?? "Arm operation ended") }
-                completion(result)
-            })
+        let execute: (@escaping (NSDictionary) -> Void) -> Void = { [weak self] done in
+            guard let self else { done(["status": "cancelled", "detail": "Arm runtime closed."]); return }
+            self.performAuthorizedCommand(command, target: target, rendition: rendition,
+                inspectionPanDegrees: inspectionPan, completion: done)
+        }
+        let cancel: () -> Void = { [weak self] in self?.cancelAuthorized(reason: "Operator cancelled or disconnected") }
+        let finished: (NSDictionary) -> Void = { [weak self] result in
+            if self?.isRunning != true { self?.setStatus(result["detail"] as? String ?? "Arm operation ended") }
+            completion(result)
+        }
+        if reviewedCopilot == .grab {
+            ROBControllerArmApproval.shared.requestReviewedCopilotArm(.grab, summary: summary,
+                execute: execute, cancel: cancel, completion: finished)
+        } else {
+            setStatus("Awaiting spoken or controller approval: \(summary)")
+            ROBControllerArmApproval.shared.request(operation: rendition == nil ? command : "gesture", arm: "both",
+                summary: summary, execute: execute, cancel: cancel, completion: finished)
+        }
     }
 
     /// Continue only the exact, already-approved combined greeting. No public

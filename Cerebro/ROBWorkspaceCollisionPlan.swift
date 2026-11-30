@@ -728,7 +728,7 @@ struct ROBWorkspaceIntentionalContact: Codable, Equatable {
     /// Explicit measured radial fit tolerance, never the much larger global
     /// registration uncertainty or a generic obstacle-clearance allowance.
     var radialFitUncertaintyMeters:Double = 0
-    /// Only an explicit local visual trial may finish holding a verified lift.
+    /// An explicit single-pickup scope may finish at its verification lift.
     var terminalGraspHold:Bool? = nil
     /// A distinct carry phase starts with an already attached can; nil keeps
     /// legacy grasp/release archives and their fingerprints unchanged.
@@ -1157,12 +1157,12 @@ struct ROBWorkspaceCollisionPlan: Codable, Equatable {
                        model: ROBGhostRobotModel, generation: UInt64, sceneID: UUID, cameraGeneration: UUID,
                        nowMilliseconds: Double, payload: ROBWorkspaceCarriedObject? = nil,
                        intentionalContact:ROBWorkspaceIntentionalContact? = nil,contactStepIndex:Int? = nil,
-                       carryingAtStart:Bool? = nil) throws -> Self {
+                       carryingAtStart:Bool? = nil, registeredPickup: Bool = false) throws -> Self {
         let context = try validateMap(map,model:model,generation:generation,sceneID:sceneID,
             cameraGeneration:cameraGeneration,nowMilliseconds:nowMilliseconds)
         return try reviewUsingContext(baseline:baseline,steps:steps,map:map,model:model,context:context,
             nowMilliseconds:nowMilliseconds,payload:payload,intentionalContact:intentionalContact,
-            contactStepIndex:contactStepIndex,carryingAtStart:carryingAtStart)
+            contactStepIndex:contactStepIndex,carryingAtStart:carryingAtStart,registeredPickup:registeredPickup)
     }
 
     static func reviewVisualCalibrationTrial(baseline:[Double],steps:[ROBLeftGestureProposal.Step],
@@ -1624,7 +1624,7 @@ struct ROBWorkspaceCollisionPlan: Codable, Equatable {
     private static func reviewUsingContext(baseline:[Double],steps:[ROBLeftGestureProposal.Step],
         map:any ROBWorkspaceCollisionMap,model:ROBGhostRobotModel,context initialContext:ROBWorkspaceCollisionContext,
         nowMilliseconds:Double,payload:ROBWorkspaceCarriedObject?,intentionalContact:ROBWorkspaceIntentionalContact?,
-        contactStepIndex:Int?,carryingAtStart:Bool?) throws -> Self {
+        contactStepIndex:Int?,carryingAtStart:Bool?,registeredPickup:Bool=false) throws -> Self {
         var context = initialContext
         try validateUnknownApproachPhase(context:context,steps:steps,payload:payload,
             contact:intentionalContact,contactStepIndex:contactStepIndex,carryingAtStart:carryingAtStart)
@@ -1642,8 +1642,12 @@ struct ROBWorkspaceCollisionPlan: Codable, Equatable {
                 try contact.validateAttachedPhase(baseline:baseline,steps:steps,payload:payload,
                     contactStepIndex:contactStepIndex,carryingAtStart:carryingAtStart)
             } else {
-                guard contact.releaseStepIndex != nil || (contact.terminalGraspHold == true && context.visualTrial != nil) else {
-                    throw ROBGhostMotionError.blocked("A terminal grasp hold needs its explicit local visual-calibration trial; ordinary contact still requires release.")
+                let scopedMeasuredHold = registeredPickup && context.visualTrial == nil &&
+                    context.registrationID != nil && model.physicalSide == "right" &&
+                    contact.measurementID == "can-depth-bands-frame-" + String(contact.observationSequence)
+                guard contact.releaseStepIndex != nil ||
+                      (contact.terminalGraspHold == true && (scopedMeasuredHold || context.visualTrial != nil)) else {
+                    throw ROBGhostMotionError.blocked("A terminal hold requires its explicit grasp-and-hold scope.")
                 }
                 guard payload == nil || payload?.measurementID==contact.measurementID else {
                     throw ROBGhostMotionError.blocked("Intentional contact and the carried-object envelope identify different measurements.")
@@ -1697,7 +1701,7 @@ struct ROBWorkspaceCollisionPlan: Codable, Equatable {
     }
 
     func validate(map: any ROBWorkspaceCollisionMap, model: ROBGhostRobotModel, generation: UInt64,
-                  sceneID: UUID, cameraGeneration: UUID, nowMilliseconds: Double) throws {
+                  sceneID: UUID, cameraGeneration: UUID, nowMilliseconds: Double, registeredPickup: Bool = false) throws {
         let current = try Self.validateMap(map,model:model,generation:generation,sceneID:sceneID,
             cameraGeneration:cameraGeneration,nowMilliseconds:nowMilliseconds)
         guard current.mapFingerprint == context.mapFingerprint, current.registrationID == context.registrationID,
@@ -1713,7 +1717,7 @@ struct ROBWorkspaceCollisionPlan: Codable, Equatable {
         }
         _ = try Self.review(baseline:baseline,steps:steps,map:map,model:model,generation:generation,sceneID:sceneID,
             cameraGeneration:cameraGeneration,nowMilliseconds:nowMilliseconds,payload:payload,
-            intentionalContact:intentionalContact,contactStepIndex:contactStepIndex,carryingAtStart:carryingAtStart)
+            intentionalContact:intentionalContact,contactStepIndex:contactStepIndex,carryingAtStart:carryingAtStart,registeredPickup:registeredPickup)
     }
 
     func validateVisualCalibrationTrial(map:any ROBWorkspaceCollisionMap,model:ROBGhostRobotModel,generation:UInt64,

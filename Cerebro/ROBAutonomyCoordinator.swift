@@ -40,6 +40,10 @@ import Foundation
     }
 
     private struct LidarSnapshot {
+        let device: UUID
+        let sequence: UInt64
+        let sentAtMilliseconds: UInt64
+        let mapEpoch: UUID?
         let x: Double
         let y: Double
         let yaw: Double
@@ -60,9 +64,13 @@ import Foundation
         case blocked
     }
 
+    @nonobjc var now: () -> Date = Date.init
     private let robotID: String
     private var sequence: UInt64 = 0
     private var expiresAt: Date?
+    private var lidarContinuous = false
+    private var spokenMapEpoch: UUID?
+    private var spokenTravelReference: LidarSnapshot?
     private var zoneRadiusMeters = 5.0
     private var maximumSpeedScale = 0.2
     private var behaviors: [String] = []
@@ -115,12 +123,30 @@ import Foundation
         }
 
         let snapshot = LidarSnapshot(
-            x: Double(frame.x),
+            device: frame.deviceID, sequence: frame.sequence, sentAtMilliseconds: frame.sentAtMilliseconds,
+            mapEpoch: frame.mapFragment?.epoch, x: Double(frame.x),
             y: Double(frame.y),
             yaw: Double(frame.yaw),
             points: points,
             receivedAtUptime: ProcessInfo.processInfo.systemUptime
         )
+        let old = latestLidar
+        let sourceAge = now().timeIntervalSince1970 - Double(snapshot.sentAtMilliseconds) / 1_000
+        lidarContinuous = (-0.1...Self.lidarFreshness).contains(sourceAge) && old.map { previous in
+            previous.device == snapshot.device && snapshot.sequence > previous.sequence &&
+                snapshot.sentAtMilliseconds >= previous.sentAtMilliseconds &&
+                (0...Self.lidarFreshness).contains(snapshot.receivedAtUptime - previous.receivedAtUptime) &&
+                hypot(snapshot.x - previous.x, snapshot.y - previous.y) <= 0.25 &&
+                abs(Self.normalizedAngle(snapshot.yaw - previous.yaw)) <= 0.60
+        } == true
+        if active && controllerID == nil {
+            if !lidarContinuous || (spokenMapEpoch != nil && snapshot.mapEpoch != nil && spokenMapEpoch != snapshot.mapEpoch) {
+                stop(reason: "Spoken roam stopped because lidar or its local coordinate frame changed.")
+                latestLidar = nil; lidarContinuous = false
+                return
+            }
+            if let epoch = snapshot.mapEpoch { spokenMapEpoch = epoch }
+        }
         latestLidar = snapshot
         ROBRecordingCoordinator.shared.recordLidarScanData(
             data,
@@ -163,9 +189,9 @@ import Foundation
               arguments.allKeys.allSatisfy({ $0 is String }) else {
             return ["status": "rejected", "detail": "Use only command and session_id."]
         }
-        guard active, let sessionID, let expiresAt, Date() < expiresAt,
+        guard active, let sessionID, let expiresAt, now() < expiresAt,
               profile == .socialRoam, behaviors.contains("roam"), destination == nil else {
-            return ["status": "rejected", "detail": "Start a social_roam session in ROBController first. This tool cannot authorize motion."]
+            return ["status": "rejected", "detail": "A current operator-authorized social roam session is required."]
         }
         if command == "status" {
             return ["status": "active", "session_id": sessionID, "paused": modelPaused,
@@ -238,7 +264,7 @@ import Foundation
 
     public func stop(reason: String) {
         precondition(Thread.isMainThread, "Autonomy session state must be serialized on the main thread")
-        guard active, let sessionID = sessionID, let controllerID = controllerID else {
+        guard active, let sessionID else {
             delegate?.autonomyCoordinatorDidRequestBaseStop(self)
             return
         }
@@ -262,24 +288,27 @@ import Foundation
         motionState = .silent
         delegate?.autonomyCoordinatorDidRequestBaseStop(self)
 
-        let status = makeStatus(
-            sessionID: sessionID,
-            sequence: statusSequence,
-            senderID: robotID,
-            recipientID: controllerID,
-            profile: stoppedProfile,
-            zoneRadiusMeters: stoppedRadius,
-            maximumSpeedScale: stoppedSpeed,
-            behaviors: stoppedBehaviors,
-            destination: stoppedDestination,
-            state: .inactive,
-            expiresAt: nil,
-            detail: reason
-        )
-        delegate?.autonomyCoordinator(self, publishStatus: status)
+        if let controllerID {
+            let status = makeStatus(
+                sessionID: sessionID,
+                sequence: statusSequence,
+                senderID: robotID,
+                recipientID: controllerID,
+                profile: stoppedProfile,
+                zoneRadiusMeters: stoppedRadius,
+                maximumSpeedScale: stoppedSpeed,
+                behaviors: stoppedBehaviors,
+                destination: stoppedDestination,
+                state: .inactive,
+                expiresAt: nil,
+                detail: reason
+            )
+            delegate?.autonomyCoordinator(self, publishStatus: status)
+        }
 
         self.sessionID = nil
         self.controllerID = nil
+        spokenMapEpoch = nil; spokenTravelReference = nil
         expiresAt = nil
         zoneOrigin = nil
         behaviors = []
@@ -313,31 +342,61 @@ import Foundation
         if active {
             stop(reason: "Replaced by a newly authorized autonomy session")
         }
-        delegate?.autonomyCoordinatorDidRequestBaseStop(self)
+        start(session: message.sessionID, controller: message.senderID, sequence: message.sequence,
+              expires: Date(timeIntervalSince1970: Double(message.expiresAtMilliseconds) / 1_000),
+              profile: message.profile, radius: message.zoneRadiusMeters, speed: message.maximumSpeedScale,
+              behaviors: message.behaviors, destination: message.hasDestination
+                ? (message.destinationLatitude, message.destinationLongitude, message.destinationName) : nil)
+    }
 
+    /// The foreground operator already answered the native spoken proposal. This
+    /// entry creates only the fixed local scope, and cannot replace a session.
+    public func startSpokenCopilotRoam() -> NSDictionary {
+        precondition(Thread.isMainThread)
+        guard !active, delegate != nil else {
+            return ["status": "blocked", "detail": "An idle base with a native controller is required."]
+        }
+        guard lidarContinuous, let lidar = latestLidar, (0...Self.lidarFreshness).contains(ProcessInfo.processInfo.systemUptime - lidar.receivedAtUptime),
+              lidar.points.count >= 8, (lidar.x.isFinite && lidar.y.isFinite && lidar.yaw.isFinite),
+              [0.0, Double.pi / 2, -Double.pi / 2, Double.pi].allSatisfy({ center in
+                  minimumDistance(in: lidar.points) { abs(Self.normalizedAngle($0.angle - center)) <= Self.frontHalfAngleRadians }
+                    >= Self.obstacleDistanceMeters
+              }) else {
+            return ["status": "blocked", "detail": "Fresh lidar and clear front, sides and rear are required to start."]
+        }
+        let id = UUID().uuidString
+        spokenMapEpoch = lidar.mapEpoch
+        start(session: id, controller: nil, sequence: 1, expires: now().addingTimeInterval(30),
+              profile: .socialRoam, radius: 1, speed: 0.10, behaviors: ["roam"], destination: nil)
+        return ["status": "accepted", "session_id": id, "duration_seconds": 30, "zone_radius_m": 1,
+                "maximum_speed_scale": 0.10, "measured_completion": false]
+    }
+
+    private func start(session: String, controller: String?, sequence: UInt64, expires: Date,
+                       profile: ROBAutonomyProfile, radius: Double, speed: Double, behaviors: [String],
+                       destination: (Double, Double, String?)?) {
+        delegate?.autonomyCoordinatorDidRequestBaseStop(self)
         active = true
         modelPaused = false
         modelTurn = nil
         modelCallResults = [:]
         cancelledModelCallIDs = []
         currentModelCallID = nil
-        sessionID = message.sessionID
-        controllerID = message.senderID
-        sequence = message.sequence
-        expiresAt = Date(timeIntervalSince1970: Double(message.expiresAtMilliseconds) / 1_000)
-        profile = message.profile
-        zoneRadiusMeters = message.zoneRadiusMeters
-        maximumSpeedScale = message.maximumSpeedScale
-        behaviors = message.behaviors
-        destination = message.hasDestination
-            ? (message.destinationLatitude, message.destinationLongitude, message.destinationName)
-            : nil
+        sessionID = session
+        controllerID = controller
+        self.sequence = sequence
+        expiresAt = expires
+        self.profile = profile
+        zoneRadiusMeters = radius
+        maximumSpeedScale = speed
+        self.behaviors = behaviors
+        self.destination = destination
         zoneOrigin = nil
         motionState = .silent
         lastPublishedDetail = nil
         lastStatusUptime = 0
         ROBTraversabilityRuntime.shared.setAutonomousMotionActive(true)
-        if let destination {
+        if let destination = self.destination {
             ROBNavigationRuntime.shared.configure(
                 destinationLatitude: destination.latitude,
                 destinationLongitude: destination.longitude,
@@ -382,7 +441,7 @@ import Foundation
     private func plannerTick() {
         let now = ProcessInfo.processInfo.systemUptime
         guard active else { return }
-        if let expiresAt, Date() >= expiresAt {
+        if let expiresAt, self.now() >= expiresAt {
             stop(reason: "Autonomy session duration ended")
             return
         }
@@ -391,6 +450,19 @@ import Foundation
             publishActiveStatus(force: now - lastStatusUptime >= 2)
         }
 
+        if controllerID == nil {
+            guard let lidar = latestLidar, lidarContinuous, now - lidar.receivedAtUptime <= Self.lidarFreshness,
+                  (-0.1...Self.lidarFreshness).contains(self.now().timeIntervalSince1970 - Double(lidar.sentAtMilliseconds)/1_000) else {
+                stop(reason: "Spoken roam stopped because its lidar tracking expired."); return
+            }
+            if let anchor = spokenTravelReference, !modelPaused {
+                if hypot(lidar.x-anchor.x, lidar.y-anchor.y) > 0.002 || abs(Self.normalizedAngle(lidar.yaw-anchor.yaw)) > 0.01 {
+                    spokenTravelReference = lidar
+                } else if now-anchor.receivedAtUptime > Self.lidarFreshness {
+                    stop(reason: "Spoken roam stopped because odometry did not advance after a drive request."); return
+                }
+            }
+        }
         if modelPaused {
             transition(to: .paused, left: nil, right: nil, detail: "Loiter paused for interaction; waiting for an explicit resume")
             return
@@ -616,14 +688,16 @@ import Foundation
                 transition(to: .blocked, left: nil, right: nil, detail: "Motion vetoed: obstacle or insufficient scan coverage in the travel/swept area")
                 return
             }
+            if controllerID == nil && spokenTravelReference == nil { spokenTravelReference = lidar }
             delegate?.autonomyCoordinator(
                 self,
                 applyLeftTread: left,
                 rightTread: right,
                 speedScale: maximumSpeedScale
             )
-        } else if motionState != newState {
-            delegate?.autonomyCoordinatorDidRequestBaseStop(self)
+        } else {
+            spokenTravelReference = nil
+            if motionState != newState { delegate?.autonomyCoordinatorDidRequestBaseStop(self) }
         }
         motionState = newState
         if lastPublishedDetail != detail {

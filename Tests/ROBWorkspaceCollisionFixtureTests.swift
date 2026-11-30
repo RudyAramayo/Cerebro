@@ -17,6 +17,10 @@ private struct SyntheticMap: ROBWorkspaceCollisionMap {
     var obstacleLow: SIMD3<Double>?
     var obstacleHigh: SIMD3<Double>?
     var observed = true
+    var includesSyntheticCan = false
+    func containsTargetObservation(sequence: UInt64, capturedAtMilliseconds: Double) -> Bool {
+        includesSyntheticCan && sequence == 1 && capturedAtMilliseconds == 1_000
+    }
     var visualCalibrationScope: ROBWorkspaceVisualCalibrationMapScope? = nil
     var fingerprint: String {
         ROBGhostRobotModel.hash(Data("synthetic-map:\(obstacleLow.debugDescription):\(obstacleHigh.debugDescription):\(observed)".utf8))
@@ -72,6 +76,46 @@ private struct SyntheticMap: ROBWorkspaceCollisionMap {
         let map = SyntheticMap(sceneID:scene,cameraGeneration:camera,sessionGeneration:generation,
             modelID:model.modelID,geometryID:model.geometryID,mappingID:ROBGhostRobotModel.mappingID)
         let front = ROBLeftArmInteractionPlan.target(index:ROBLeftArmInteractionPlan.frontIndex)!, hanging = [Double](repeating:0,count:7)
+        do {
+            let right = try ROBGhostRobotModel(directory:root.appendingPathComponent("Cerebro/Resources/ShadowPlanner"),
+                                              physicalSide:"right")
+            var rightMap = SyntheticMap(sceneID: scene, cameraGeneration: camera, sessionGeneration: generation,
+                modelID: right.modelID, geometryID: right.geometryID, mappingID: right.selectedMappingID)
+            rightMap.includesSyntheticCan = true
+            let measuredID = "can-depth-bands-frame-1"
+            let contact = ROBWorkspaceIntentionalContact(measurementID: measuredID, observationSequence: 1,
+                capturedAtMilliseconds: 1_000, sceneID: scene, cameraGeneration: camera, mapFingerprint: rightMap.fingerprint,
+                modelID: right.modelID, geometryID: right.geometryID, mappingID: right.selectedMappingID,
+                toolLink: right.toolLink, topCenterMeters: [0.4,-0.2,0.86], bottomCenterMeters: [0.4,-0.2,0.74],
+                diameterMeters: 0.066, firstContactStepIndex: 0, gripStepIndex: 1, releaseStepIndex: nil, stepCount: 3,
+                terminalGraspHold: true)
+            let payload = ROBWorkspaceCarriedObject(measurementID: measuredID, centerInToolMeters: [0.1,0,0],
+                                                    halfExtentsMeters: [0.06,0.033,0.033])
+            let ready = right.recyclingFrontTarget
+            let first = ROBLeftGestureProposal.Step(positions: ready, seconds: 1, stage: "Test pregrasp")
+            func pickupSegment(authorized: Bool, stage: Int, _ step: ROBLeftGestureProposal.Step) throws -> ROBWorkspaceCollisionPlan {
+                try .review(baseline: ready, steps: [step], map: rightMap, model: right, generation: generation,
+                    sceneID: scene, cameraGeneration: camera, nowMilliseconds: 1_000, payload: payload,
+                    intentionalContact: contact, contactStepIndex: stage, carryingAtStart: false, registeredPickup: authorized)
+            }
+            blocked("explicit grasp-and-hold scope") { _ = try pickupSegment(authorized: false, stage: 0, first) }
+            let scoped = try pickupSegment(authorized: true, stage: 0, first)
+            precondition(scoped.context.registrationID != nil && scoped.context.visualTrial == nil)
+            blocked("explicit grasp-and-hold scope") {
+                try scoped.validate(map:rightMap,model:right,generation:generation,sceneID:scene,
+                                    cameraGeneration:camera,nowMilliseconds:1_000)
+            }
+            try scoped.validate(map:rightMap,model:right,generation:generation,sceneID:scene,cameraGeneration:camera,
+                                nowMilliseconds:1_000,registeredPickup:true)
+            blocked("verification lift") { _ = try pickupSegment(authorized: true, stage: 2, first) }
+            blocked("cannot release") {
+                _ = try pickupSegment(authorized:true, stage:1,.init(positions:ready,seconds:1,jawAction:.release,stage:"Release"))
+            }
+            rightMap.registrationID = nil
+            blocked("registration") { _ = try pickupSegment(authorized:true,stage:0,first) }
+            print("Measured one-shot right pickup requires an explicit current scope, exact measured input and lift endpoint")
+            if CommandLine.arguments.last == "registered-pickup" { return }
+        }
         if CommandLine.arguments.last == "describe" {
             for (name,q) in [("front",front),("18",ROBLeftArmInteractionPlan.target(index:18)!),("6",ROBLeftArmInteractionPlan.target(index:6)!),("hanging",hanging)] {
                 print(name,q,"tread",model.treadSeparation(vendorLeft:q))

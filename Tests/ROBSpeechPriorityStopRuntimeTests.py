@@ -49,6 +49,7 @@ __MATCHER__
 @protocol ROBSpeechDelegate <NSObject>
 - (void)inputText:(NSString *)text;
 @optional
+- (void)didRecognizeLocalMicrophoneText:(NSString *)text;
 - (void)didRecognizeLocalPriorityStop:(NSString *)text;
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text;
 - (BOOL)shouldFinalizeLocalMicrophoneAuthorization:(NSString *)text;
@@ -64,9 +65,10 @@ __MATCHER__
 - (void)endAudio{self.ended+=1;}
 @end
 @interface ROBSpeechBox:NSObject
+- (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^)(BOOL))done;
 @property id<ROBSpeechDelegate> delegate;
-@property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,localPriorityStopConsumed,recognitionContainsSpeechOutput,assistantStatusInputSuppressed;
-@property NSUInteger recognitionGeneration,localPriorityStopRecognitionGeneration,acknowledgements,speechCancellations;
+@property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,localPriorityStopConsumed,recognitionContainsSpeechOutput,assistantStatusInputSuppressed,copilotSpeechStopOnly;
+@property NSUInteger recognitionGeneration,localPriorityStopRecognitionGeneration,acknowledgements,speechCancellations,deliveredLocalFinalGeneration;
 @property Request *speechRequest;
 @property NSTimer *debounceSpeechInputTimer;
 @property NSString *currentTextInput,*lastSpoken;
@@ -79,6 +81,7 @@ __MATCHER__
 - (void)finishAcknowledgement:(BOOL)finished;
 @end
 @implementation ROBSpeechBox
+- (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^)(BOOL))done { return YES; }
 __SPEECH_METHODS__
 - (void)stopIt:(id)sender{self.speechCancellations+=1;self.isSpeaking=NO;}
 - (void)sayIt:(NSString *)text{self.lastSpoken=text;self.acknowledgements+=1;self.isSpeaking=YES;}
@@ -172,10 +175,12 @@ __SPEECH_METHODS__
 - (BOOL)noteConversationTranscript:(NSString *)text{return NO;}
 @end
 @interface AI:NSObject
-@property NSUInteger cancellations;
+@property NSUInteger cancellations,copilotCancellations;
+- (void)cancelCopilot;
 - (void)cancelDualDialogue;
 @end
 @implementation AI
+- (void)cancelCopilot{self.copilotCancellations+=1;}
 - (void)cancelDualDialogue{self.cancellations+=1;}
 @end
 @interface Stage:NSObject
@@ -197,7 +202,24 @@ __SPEECH_METHODS__
 - (void)stopBaseMotionAndDropHeartbeat{self.stops+=1;}
 - (void)switchToMasterControllerID:(NSString *)identifier{}
 @end
+// This fixture exercises Stop while the independent compiled review fixture checks the challenge.
+@interface ROBCopilotMotionReview:NSObject
++ (BOOL)isReviewPhrase:(NSString *)text;
++ (BOOL)isCompleteReviewCandidate:(NSString *)text;
++ (BOOL)isCancelPhrase:(NSString *)text;
+- (NSString *)decisionFor:(NSString *)text;
+@end
+@implementation ROBCopilotMotionReview
++ (BOOL)isReviewPhrase:(NSString *)text { return NO; }
++ (BOOL)isCompleteReviewCandidate:(NSString *)text { return NO; }
++ (BOOL)isCancelPhrase:(NSString *)text { return NO; }
+- (NSString *)decisionFor:(NSString *)text { return @"closed"; }
+@end
 @interface Main:NSObject<ROBSpeechDelegate>
+@property NSTimeInterval copilotVoiceAttentionUntil;
+@property NSUUID *copilotSpokenTurn,*copilotReviewToken;
+@property ROBCopilotMotionReview *copilotMotionReview;
+@property(copy) void (^copilotVoiceDecision)(NSString *);
 @property AI *robAI;
 @property ROBSpeechBox *speechBox;
 @property Stage *stageShowCoordinator,*autonomyCoordinator,*followPersonCoordinator;
@@ -218,6 +240,7 @@ __CONTROLLER_STOP_METHOD__
 __PRIORITY_METHOD__
 __INPUT_PREFIX__
 - (void)publishControlAuthorityState{}
+- (void)publishCopilotVoiceStatus:(NSString *)status {}
 __ACCEPT_METHOD__
 __FINALIZE_METHOD__
 - (NSUInteger)approvals{return [ROBControllerArmApproval shared].approvals;}
@@ -248,7 +271,7 @@ int main(void){@autoreleasepool{
  CHECK(owner.approvals==0,@"Delayed final of robot speech became positive authority after TTS");
  box.isSpeaking=YES;
  [box processLocalRecognitionTranscript:@"Stop" isFinal:NO generation:10];
- CHECK(owner.robAI.cancellations==1 && [ROBArmRoutineCoordinator shared].cancellations==1,@"Partial Stop did not immediately cancel local routines");
+ CHECK(owner.robAI.copilotCancellations==1 && owner.robAI.cancellations==1 && [ROBArmRoutineCoordinator shared].cancellations==1,@"Partial Stop did not immediately cancel local routines");
  CHECK([ROBAmberGestureExecutor shared].globalHolds==1 && [ROBAmberGestureExecutor shared].cancellations==1,@"Partial Stop did not invoke native global hold/cancel dispatch");
  CHECK(owner.stageShowCoordinator.cancellations==1 && owner.serialBox.stops==1,@"Stage Stop skipped native global cancellation");
  CHECK(box.debounceSpeechInputTimer==nil && owner.approvals==0 && owner.ordinaryInputs==0,@"Stop entered approval/LLM/debounce route");

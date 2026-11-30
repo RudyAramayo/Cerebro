@@ -570,16 +570,58 @@ struct ROBRobotActionProtocolFixtureTests {
         func command(_ name: String, _ id: String = UUID().uuidString, session: String = "loiter-fixture") -> NSDictionary {
             coordinator.applyLoiterControl(["command": name, "session_id": session], callID: id)
         }
+        var source = UUID(), frameSequence: UInt64 = 0
         func scan(x: Float = 0, front: Float = 2, complete: Bool = true) throws {
             let angles: [Float] = complete
                 ? [-3, -2.8, -1.9, -1.6, -1.2, -0.4, -0.1, 0.1, 0.4, 1.2, 1.6, 1.9, 2.8, 3]
                 : [-1.9, -1.6, -1.2, 1.2, 1.6, 1.9, 2.8, 3]
-            let frame = ROBLidarScanFrame(deviceID: UUID(), sequence: 1,
+            frameSequence += 1
+            let frame = ROBLidarScanFrame(deviceID: source, sequence: frameSequence,
                 sentAtMilliseconds: UInt64(Date().timeIntervalSince1970 * 1000),
                 x: x, y: 0, z: 0, yaw: .pi, pitch: 0, roll: 0,
                 points: angles.map { ROBLidarWirePoint(distanceMeters: abs($0) < 0.5 ? front : 2, angleRadians: $0) })
             coordinator.updateLidarScanData(try frame.encoded())
         }
+        try expect(coordinator.startSpokenCopilotRoam()["status"] as? String == "blocked",
+                   "Local spoken roam started with no lidar")
+        try scan(complete: false)
+        try expect(coordinator.startSpokenCopilotRoam()["status"] as? String == "blocked", "Missing sweep clearance started a roam")
+        try scan()
+        try expect(command("start")["status"] as? String == "rejected", "Generic tool started a new session")
+        let startTime = Date()
+        coordinator.now = { startTime }
+        let local = coordinator.startSpokenCopilotRoam()
+        try expect(local["status"] as? String == "accepted" && local["duration_seconds"] as? Int == 30 &&
+                   local["zone_radius_m"] as? Int == 1 && local["maximum_speed_scale"] as? Double == 0.10 &&
+                   coordinator.controllerID == nil && delegate.statuses.isEmpty && !delegate.commands.isEmpty,
+                   "Voice session fabricated a peer or exceeded its fixed scope")
+        let localID = local["session_id"] as! String
+        try expect(coordinator.startSpokenCopilotRoam()["status"] as? String == "blocked" &&
+                   command("pause", session: localID)["status"] as? String == "accepted", "A second voice request replaced the local session")
+        let atPause = delegate.commands.count
+        for n in 1...6 { try scan(x: Float(n)*0.18) }; _ = command("resume", session: localID)
+        try expect(delegate.commands.count == atPause, "One-metre local limit was bypassed")
+        coordinator.now = { startTime.addingTimeInterval(31) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.26))
+        try expect(!coordinator.active && coordinator.sessionID == nil && delegate.statuses.isEmpty,
+                   "Local session survived expiry or published a fictitious controller status")
+        coordinator.now = Date.init
+        try scan(); try scan()
+        try expect(coordinator.startSpokenCopilotRoam()["status"] as? String == "accepted", "Fresh scans did not start a new attended roam")
+        source = UUID()
+        try scan()
+        try expect(!coordinator.active, "A replacement lidar reset the radius origin during local roam")
+        try scan(); try scan()
+        try expect(coordinator.startSpokenCopilotRoam()["status"] as? String == "accepted", "New stable source never became available")
+        try scan(x: 0.45)
+        try expect(!coordinator.active, "Discontinuous pose did not end local authority")
+        try scan(); try scan()
+        try expect(coordinator.startSpokenCopilotRoam()["status"] as? String == "accepted", "Fresh tracking never became available")
+        for _ in 0..<12 where coordinator.active {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1)); try scan()
+        }
+        try expect(!coordinator.active, "Continuously arriving scans with frozen odometry retained motion authority")
+
         try expect(command("resume")["status"] as? String == "rejected", "AI started unapproved autonomy")
         try scan()
         coordinator.handleSessionMessage(.start(sessionID: "loiter-fixture", sequence: 1,

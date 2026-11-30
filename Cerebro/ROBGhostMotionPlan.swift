@@ -855,6 +855,7 @@ enum ROBLeftGestureCompiler {
                         collisionMap: (any ROBWorkspaceCollisionMap)? = nil,
                         collisionSceneID: UUID? = nil, collisionCameraGeneration: UUID? = nil,
                         visualCalibrationTrial: ROBWorkspaceVisualCalibrationTrial? = nil,
+                        registeredPickup: Bool = false,
                         verifiedAttachment: ROBWorkspaceVerifiedAttachedCan? = nil,
                         nowMilliseconds: Double = Date().timeIntervalSince1970*1000) throws -> ROBLeftGestureProposal {
         func validatePath(_ path:ROBWorkspaceCollisionPlan,map:any ROBWorkspaceCollisionMap,sceneID:UUID,camera:UUID) throws {
@@ -868,7 +869,7 @@ enum ROBLeftGestureCompiler {
                 // A decoded visualTrial field is never authority to choose the
                 // experimental lane; ordinary callers remain measured-only.
                 try path.validate(map:map,model:model,generation:generation,sceneID:sceneID,
-                    cameraGeneration:camera,nowMilliseconds:nowMilliseconds)
+                    cameraGeneration:camera,nowMilliseconds:nowMilliseconds,registeredPickup:registeredPickup)
             }
         }
         func checked(_ proposal: ROBLeftGestureProposal) throws -> ROBLeftGestureProposal {
@@ -936,8 +937,11 @@ enum ROBLeftGestureCompiler {
         }
         let terminalGraspHold=kind=="recycling_grasp_hold"
         if terminalGraspHold {
-            guard visualCalibrationTrial != nil,collisionMap?.registrationID==nil,workspaceApproachPlan != nil else {
-                throw ROBGhostMotionError.blocked("A grasp-and-hold proposal requires the caller's explicit unmeasured trial and complete checked approach.")
+            let measuredPickup = registeredPickup && model.physicalSide == "right" && visualCalibrationTrial == nil &&
+                collisionMap?.registrationID != nil
+            let localVisualTrial = visualCalibrationTrial != nil && collisionMap?.registrationID == nil
+            guard workspaceApproachPlan != nil, measuredPickup || localVisualTrial else {
+                throw ROBGhostMotionError.blocked("A grasp-and-hold proposal requires an explicit pickup scope and its complete checked approach.")
             }
         }
         guard kind == "recycling" || terminalGraspHold || workspaceApproachPlan == nil else {

@@ -34,6 +34,12 @@ final class ROBLeftArmTrial {
     var status = "Fixture idle", lastRecordingPath = ""
     var statusChanged: ((String) -> Void)?
     func cancel(reason: String) {}
+    func performCopilotCanPickup(completion: @escaping (NSDictionary) -> Void) {
+        completion(["status": "blocked", "detail": "Separate right pickup fixture"])
+    }
+    func performReviewedCopilotCommand(_ scope: ROBSpokenCopilotArmCommand, completion: @escaping (NSDictionary) -> Void) {
+        completion(["status": "blocked", "detail": "Separate left arm fixture"])
+    }
     func perform(_ command: String, target: String, completion: @escaping (NSDictionary) -> Void) {
         completion(["status": "blocked", "detail": "Separate left-arm fixture owns this action"])
     }

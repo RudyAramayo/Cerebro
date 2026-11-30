@@ -141,6 +141,43 @@ final class ROBAmberGatewayClient: NSObject {
             check(executed==2,"Expired mission executed another phase")
         }
 
+        // A consumed foreground voice challenge applies to exactly one named
+        // native operation. There is no peer, reusable grant or broad manual lane.
+        do {
+            let b = broker()
+            var time = Date(); b.now = { time }
+            var started = 0, stops = 0, prompts = 0
+            b.announceApproval = { _ in prompts += 1 }
+            check(ROBSpokenCopilotArmCommand(rawValue: "arm_session") == nil &&
+                  ROBSpokenCopilotArmCommand(rawValue: "manual") == nil &&
+                  ROBSpokenCopilotArmCommand(rawValue: "right_recycle_cans") == nil, "Voice proposal accepted an unscoped operation")
+            b.requestReviewedCopilotArm(.pickup, summary: "Registered single can pickup",
+                execute: { _ in started += 1 }, cancel: { stops += 1 }, completion: { _ in })
+            check(started == 1 && prompts == 0 && b.isPending, "One final spoken review failed to start the single operation")
+            check(b.authorizesRightArmTrial("Registered single can pickup") &&
+                  !b.authorizesRightArmTrial("Different can plan") && !b.authorizesLeftArmTrial("Registered single can pickup") &&
+                  !b.armSessionActive && !b.manualArmSessionActive, "One pickup granted another operation or session")
+            b.requestReviewedCopilotArm(.recycle, summary: "Competing task",
+                execute: { _ in started += 1 }, cancel: {}, completion: { _ in })
+            check(started == 1, "Competing reviewed command replaced the running operation")
+            try b.recordSpokenPickupClosure()
+            check(!b.receiveSpokenAuthorization("Both grippers are empty"), "In-flight operation accepted empty observation")
+            time.addTimeInterval(601); b.tick()
+            check(!b.isPending && stops == 1 && !b.authorizesRightArmTrial("Registered single can pickup"),
+                  "Reviewed voice command survived its execution deadline")
+            let reopened = broker()
+            reopened.standingCanCampaignDirectory = b.standingCanCampaignDirectory
+            check(reopened.standingCanCampaignMayHoldPayload && !reopened.receiveSpokenAuthorization("yes proceed"),
+                  "Possible grasp did not survive restart or an unrelated utterance")
+            check(reopened.receiveSpokenAuthorization("Both grippers are empty") && !b.standingCanCampaignMayHoldPayload &&
+                  !b.standingLocalCanCampaignActive, "Empty observation granted motion or failed to clear the separate one-shot marker")
+            b.now = Date.init
+            b.request(operation: "grab", arm: "both", summary: "New unrelated request", execute: { _ in started += 1 },
+                      cancel: {}, completion: { _ in })
+            check(started == 1 && prompts == 1, "A later request inherited an earlier spoken grant")
+            b.cancel(reason: "Fixture stopped")
+        }
+
         // No controller, unauthenticated hello, or old client can authorize.
         do {
             let b = broker()

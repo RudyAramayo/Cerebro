@@ -97,7 +97,9 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 //new properties
 @property (nonatomic, strong) AVCaptureSession *capture;
 @property (nonatomic, strong) SFSpeechRecognizer *speechRecognizer;
-@property (nonatomic, strong) SFSpeechAudioBufferRecognitionRequest *speechRequest;
+@property (atomic, strong) SFSpeechAudioBufferRecognitionRequest *speechRequest;
+@property (atomic, weak) SFSpeechAudioBufferRecognitionRequest *lastFedLocalRequest;
+@property (atomic, assign) NSTimeInterval lastLocalBufferUptime;
 @property (nonatomic, strong) SFSpeechRecognitionTask *task;
 @property (nonatomic, strong) AVAudioEngine *audioEngine;
 
@@ -127,6 +129,10 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 @property (nonatomic, assign) NSUInteger localPriorityStopRecognitionGeneration;
 @property (atomic, assign) BOOL recognitionContainsSpeechOutput;
 @property (atomic, readwrite) BOOL assistantStatusInputSuppressed;
+@property (atomic, assign) BOOL copilotSpeechStopOnly;
+@property (nonatomic, copy) void (^copilotSpeechCompletion)(BOOL);
+@property (nonatomic, assign) BOOL copilotSpeechFinished;
+@property (nonatomic, assign) NSUInteger deliveredLocalFinalGeneration;
 @property (nonatomic, assign) NSUInteger assistantStatusGeneration;
 @property (nonatomic, assign) BOOL assistantStatusResumeRecognition;
 
@@ -634,6 +640,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
 - (void)cancelPendingSpeech
 {
+    if (self.copilotSpeechStopOnly) { self.copilotSpeechFinished = NO; }
     NSArray<AVSpeechUtterance *> *utterances = [self.pendingSpeechUtterances copy];
     BOOL hadPendingSpeech = self.isSpeaking || utterances.count > 0;
     NSMutableArray *cancelledCompletions = [NSMutableArray array];
@@ -680,7 +687,8 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         });
         return;
     }
-    if (self.isShuttingDown || self.hologramRecordingOwnsMicrophone || self.assistantStatusInputSuppressed) {
+    if (self.isShuttingDown || self.hologramRecordingOwnsMicrophone ||
+        (self.assistantStatusInputSuppressed && !self.copilotSpeechStopOnly)) {
         return;
     }
 
@@ -691,7 +699,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
     // The local recognizer listens through TTS only for negative interruption.
     // Discard that utterance before resuming positive/conversational input.
-    if (!self.isSpeaking && self.recognitionContainsSpeechOutput && self.task != nil) {
+    if (!self.isSpeaking && !self.copilotSpeechStopOnly && self.recognitionContainsSpeechOutput && self.task != nil) {
         [self scheduleRecognizerRestart];
         return;
     }
@@ -729,20 +737,21 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 {
     self.recognizerStartInProgress = NO;
     self.recognizerRestartScheduled = NO;
-    if (self.isShuttingDown || self.assistantStatusInputSuppressed) {
+    if (self.isShuttingDown || self.hologramRecordingOwnsMicrophone ||
+        (self.assistantStatusInputSuppressed && !self.copilotSpeechStopOnly)) {
         return;
     }
 
     [self teardownSpeechRecognition];
     NSUInteger generation = self.recognitionGeneration;
-    self.recognitionContainsSpeechOutput = self.isSpeaking;
+    self.recognitionContainsSpeechOutput = self.isSpeaking || self.copilotSpeechStopOnly;
 
     NSString *locale = [self.localeArray[self.selectedLocaleIndex] valueForKey:@"locale_id"];
     self.currentTextInput = @"";
     self.speechRecognizer = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:locale]];
     self.speechRecognizer.delegate = self;
     if (!self.speechRecognizer.supportsOnDeviceRecognition) {
-        NSLog(@"On-device speech recognition is unavailable for locale %@; Gemini microphone capture remains active", locale);
+        NSLog(@"On-device speech recognition is unavailable for locale %@", locale);
         self.speechRecognizer = nil;
         return;
     }
@@ -763,6 +772,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
             [self processLocalRecognitionTranscript:transcription isFinal:isFinal generation:generation];
 
             if (error || isFinal) {
+                if (generation != self.recognitionGeneration) { return; }
                 if (error) {
                     NSLog(@"Speech recognition error: %@", error.localizedDescription);
                     BOOL dictationIsDisabled =
@@ -777,7 +787,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
                         // until Cerebro is relaunched after Dictation is enabled.
                         self.localRecognitionUnavailable = YES;
                         [self teardownSpeechRecognition];
-                        NSLog(@"Local Apple speech recognition disabled; Gemini raw microphone capture remains active");
+                        NSLog(@"Local Apple speech recognition is disabled");
                         return;
                     }
                 }
@@ -811,49 +821,50 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
 - (void)processLocalRecognitionTranscript:(NSString *)transcription isFinal:(BOOL)isFinal generation:(NSUInteger)generation
 {
-    if (self.isShuttingDown || self.assistantStatusInputSuppressed || generation != self.recognitionGeneration) { return; }
+    if (self.isShuttingDown || (self.assistantStatusInputSuppressed && !self.copilotSpeechStopOnly) ||
+        generation != self.recognitionGeneration) { return; }
     if (self.localPriorityStopConsumed && self.localPriorityStopRecognitionGeneration == generation) { return; }
     // Negative interruption bypasses speech output, wake words, finalization,
     // authorization and conversational debounce. Nothing positive uses it.
     if ([self consumeLocalPriorityStop:transcription generation:generation]) { return; }
-    if (self.isSpeaking || self.recognitionContainsSpeechOutput) { return; }
-    // Approval is accepted only from a FINAL local microphone result.
-    // A partial "yes" must not authorize before "but don't move" arrives.
-    BOOL authorizationConsumed = isFinal && !self.isSpeaking && transcription.length > 0 &&
-        [self.delegate respondsToSelector:@selector(acceptLocalMicrophoneAuthorization:)] &&
-        [self.delegate acceptLocalMicrophoneAuthorization:transcription];
-    if (authorizationConsumed) {
+    if (self.isSpeaking || self.assistantStatusInputSuppressed || self.recognitionContainsSpeechOutput ||
+        self.deliveredLocalFinalGeneration == generation || transcription.length == 0) { return; }
+    if (isFinal) {
         [self.debounceSpeechInputTimer invalidate];
+        self.debounceSpeechInputTimer = nil;
+        self.deliveredLocalFinalGeneration = generation;
         self.currentTextInput = transcription;
-    }
-    if (!authorizationConsumed && transcription.length > 0 && ![transcription isEqualToString:self.currentTextInput]) {
-        self.currentTextInput = transcription;
-        if (!self.isSpeaking) {
-            [self.debounceSpeechInputTimer invalidate];
-            self.debounceSpeechInputTimer = [NSTimer scheduledTimerWithTimeInterval:0.75 repeats:NO block:^(NSTimer *timer) {
-                if (self.isShuttingDown || self.assistantStatusInputSuppressed || self.isSpeaking || self.recognitionContainsSpeechOutput || generation != self.recognitionGeneration) { return; }
-                if (!self.isSpeaking && generation == self.recognitionGeneration &&
-                    [self.delegate respondsToSelector:@selector(shouldFinalizeLocalMicrophoneAuthorization:)] &&
-                    [self.delegate shouldFinalizeLocalMicrophoneAuthorization:transcription]) {
-                    // Closing this utterance yields a final local result;
-                    // only the final-result delegate can grant approval.
-                    [self.speechRequest endAudio];
-                    return;
-                }
-                [self.delegate inputText:transcription];
-            }];
+        if ([self.delegate respondsToSelector:@selector(acceptLocalMicrophoneAuthorization:)] &&
+            [self.delegate acceptLocalMicrophoneAuthorization:transcription]) { return; }
+        if ([self.delegate respondsToSelector:@selector(didRecognizeLocalMicrophoneText:)]) {
+            [self.delegate didRecognizeLocalMicrophoneText:transcription];
+        } else {
+            [self.delegate inputText:transcription];
         }
+        return;
     }
+    if ([transcription isEqualToString:self.currentTextInput]) { return; }
+    self.currentTextInput = transcription;
+    [self.debounceSpeechInputTimer invalidate];
+    // Endpoint a quiet utterance. A partial hypothesis cannot dispatch a command.
+    BOOL pendingAnswer = [self.delegate respondsToSelector:@selector(shouldFinalizeLocalMicrophoneAuthorization:)] &&
+        [self.delegate shouldFinalizeLocalMicrophoneAuthorization:transcription];
+    self.debounceSpeechInputTimer = [NSTimer scheduledTimerWithTimeInterval:(pendingAnswer ? 0.75 : 1.2) repeats:NO block:^(NSTimer *timer) {
+        if (self.isShuttingDown || self.assistantStatusInputSuppressed || self.isSpeaking ||
+            self.recognitionContainsSpeechOutput || generation != self.recognitionGeneration) { return; }
+        [self.speechRequest endAudio];
+    }];
 }
 
 - (void)processCapturedMicrophoneBuffer:(AVAudioPCMBuffer *)buffer
 {
-    if (self.isShuttingDown || self.hologramRecordingOwnsMicrophone || self.assistantStatusInputSuppressed) { return; }
+    if (self.isShuttingDown || self.hologramRecordingOwnsMicrophone ||
+        (self.assistantStatusInputSuppressed && !self.copilotSpeechStopOnly)) { return; }
     // Keep on-device interruption listening during TTS. Cloud conversation
     // remains muted so ROB's speaker output is not streamed back as a turn.
-    if (self.isSpeaking) { self.recognitionContainsSpeechOutput = YES; }
+    if (self.isSpeaking || self.assistantStatusInputSuppressed) { self.recognitionContainsSpeechOutput = YES; }
     [self.speechRequest appendAudioPCMBuffer:buffer];
-    if (!self.isSpeaking && [self.delegate respondsToSelector:@selector(didCaptureAudioBuffer:)]) {
+    if (!self.isSpeaking && !self.assistantStatusInputSuppressed && [self.delegate respondsToSelector:@selector(didCaptureAudioBuffer:)]) {
         [self.delegate didCaptureAudioBuffer:buffer];
     }
 }
@@ -872,7 +883,13 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         __weak typeof(self) weakSelf = self;
         [inputNode installTapOnBus:0 bufferSize:1024 format:[inputNode outputFormatForBus:0] block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
             __strong typeof(weakSelf) self = weakSelf;
+            SFSpeechAudioBufferRecognitionRequest *request = self.speechRequest;
             [self processCapturedMicrophoneBuffer:buffer];
+            if (request && request == self.speechRequest && buffer.frameLength > 0 &&
+                (!self.assistantStatusInputSuppressed || self.copilotSpeechStopOnly)) {
+                self.lastLocalBufferUptime = NSProcessInfo.processInfo.systemUptime;
+                self.lastFedLocalRequest = request;
+            }
         }];
         self.microphoneTapInstalled = YES;
     }
@@ -884,7 +901,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         if (!started || audioError) {
             NSLog(@"Unable to start microphone capture: %@", audioError.localizedDescription);
         } else {
-            NSLog(@"Microphone capture started; Gemini and Apple Speech audio tap is active");
+            NSLog(@"Microphone capture started for local speech recognition");
         }
     } else {
         NSLog(@"Microphone capture already running; shared audio tap is active");
@@ -912,7 +929,8 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
 - (void)scheduleRecognizerRestart
 {
-    if (self.isShuttingDown || self.assistantStatusInputSuppressed || self.recognizerRestartScheduled) {
+    if (self.isShuttingDown || (self.assistantStatusInputSuppressed && !self.copilotSpeechStopOnly) ||
+        self.recognizerRestartScheduled) {
         return;
     }
     self.recognizerRestartScheduled = YES;
@@ -1116,7 +1134,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
 - (BOOL)sayAssistantStatus:(NSString *)text completion:(void (^)(BOOL finished))completion
 {
-    if (!NSThread.isMainThread || self.isShuttingDown || self.hologramRecordingOwnsMicrophone ||
+    if (!NSThread.isMainThread || self.isShuttingDown || self.hologramRecordingOwnsMicrophone || self.copilotSpeechStopOnly ||
         text.length == 0 || text.length > 2000 || self.pendingSpeechUtterances.count >= 8) { return NO; }
     // Do not interrupt an existing conversation or an authorization prompt.
     if (!self.assistantStatusInputSuppressed && (self.isSpeaking || self.pendingSpeechUtterances.count != 0)) { return NO; }
@@ -1140,6 +1158,89 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     return YES;
 }
 
+- (BOOL)localSpeechRequestReceivesAudio
+{
+    if (!self.speechRequest || self.lastFedLocalRequest != self.speechRequest) { return NO; }
+    return NSProcessInfo.processInfo.systemUptime - self.lastLocalBufferUptime < 1.5;
+}
+
+- (NSDictionary *)copilotVoiceInputDiagnostics
+{
+    return @{@"microphone_engine":@(self.audioEngine.isRunning), @"microphone_tap":@(self.microphoneTapInstalled),
+             @"input_frames_recent":@([self localSpeechRequestReceivesAudio]),
+             @"speech_authorized":@([SFSpeechRecognizer authorizationStatus] == SFSpeechRecognizerAuthorizationStatusAuthorized),
+             @"on_device_request":@(self.speechRequest.requiresOnDeviceRecognition),
+             @"on_device_supported":@(self.speechRecognizer.supportsOnDeviceRecognition),
+             @"recognizer_available":@(self.speechRecognizer.isAvailable), @"recognizer_disabled":@(self.localRecognitionUnavailable),
+             @"task_state": self.task ? @(self.task.state) : @(-1), @"recording_owns_input":@(self.hologramRecordingOwnsMicrophone)};
+}
+
+- (BOOL)isLocalCopilotVoiceReady
+{
+    // Apple can keep a live on-device request in Starting until the first words arrive.
+    // Require recent microphone frames for this exact request, including after a TTS reset.
+    BOOL acceptingAudio = self.task && (self.task.state == SFSpeechRecognitionTaskStateStarting ||
+                                        self.task.state == SFSpeechRecognitionTaskStateRunning);
+    return NSThread.isMainThread && !self.isShuttingDown && !self.hologramRecordingOwnsMicrophone &&
+        !self.localRecognitionUnavailable && self.microphoneTapInstalled && self.audioEngine.isRunning &&
+        self.speechRecognizer.isAvailable && self.speechRecognizer.supportsOnDeviceRecognition &&
+        self.speechRequest.requiresOnDeviceRecognition && acceptingAudio && [self localSpeechRequestReceivesAudio] &&
+        [SFSpeechRecognizer authorizationStatus] == SFSpeechRecognizerAuthorizationStatusAuthorized;
+}
+
+- (BOOL)sayCopilotCue:(NSString *)text completion:(void (^)(BOOL finished))completion
+{
+    // Native action descriptions and challenges must be spoken in full. Reject a
+    // cue containing an actual interruption phrase rather than hearing our own Stop.
+    if (!NSThread.isMainThread || self.isShuttingDown || self.hologramRecordingOwnsMicrophone ||
+        self.assistantStatusInputSuppressed || self.isSpeaking || self.pendingSpeechUtterances.count != 0 ||
+        text.length == 0 || text.length > 2000 || ROBLocalSpeechContainsPriorityStop(text)) { return NO; }
+    [self.debounceSpeechInputTimer invalidate];
+    self.debounceSpeechInputTimer = nil;
+    self.currentTextInput = @"";
+    self.assistantStatusGeneration += 1;
+    self.assistantStatusResumeRecognition = self.microphoneTapInstalled;
+    self.copilotSpeechStopOnly = YES;
+    self.assistantStatusInputSuppressed = YES;
+    self.recognitionContainsSpeechOutput = YES;
+    self.copilotSpeechCompletion = completion;
+    self.copilotSpeechFinished = NO;
+    AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:text];
+    utterance.voice = [self voiceForText:text];
+    __weak typeof(self) weakSelf = self;
+    [self.utteranceCompletions setObject:[^(BOOL finished) { weakSelf.copilotSpeechFinished = finished; } copy] forKey:utterance];
+    [self enqueueSpeechUtterance:utterance];
+    if (self.microphoneTapInstalled && !self.task) { [self startRecognizer]; }
+    return YES;
+}
+
+- (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^)(BOOL finished))completion
+{
+    NSString *spoken = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!spoken.length) { return NO; }
+    // Preserve the spoken meaning while keeping the interruption keywords free
+    // for the human using the microphone during playback.
+    NSArray *replacements = @[@[@"\\b(?:do not|don['’]?t)\\s+move\\b", @"remain still"],
+                              @[@"\\bstop\\b", @"halt"], @[@"\\bwait\\b", @"pause"]];
+    for (NSArray *pair in replacements) {
+        spoken = [spoken stringByReplacingOccurrencesOfString:pair[0] withString:pair[1]
+            options:NSRegularExpressionSearch | NSCaseInsensitiveSearch range:NSMakeRange(0, spoken.length)];
+    }
+    spoken = [spoken stringByReplacingOccurrencesOfString:@"**" withString:@""];
+    spoken = [spoken stringByReplacingOccurrencesOfString:@"`" withString:@""];
+    if (spoken.length > 500) {
+        NSRange range = [spoken rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@".!?\n"]
+                                                options:NSBackwardsSearch range:NSMakeRange(0, 460)];
+        if (range.location == NSNotFound) {
+            range = [spoken rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet
+                                             options:NSBackwardsSearch range:NSMakeRange(0, 460)];
+        }
+        spoken = range.location == NSNotFound ? @"Astra returned a long reply." : [spoken substringToIndex:NSMaxRange(range)];
+        spoken = [spoken stringByAppendingString:@" Ask me for more detail."];
+    }
+    return [self sayCopilotCue:spoken completion:completion];
+}
+
 - (void)finishAssistantStatusInputSuppression
 {
     NSUInteger generation = self.assistantStatusGeneration;
@@ -1148,16 +1249,39 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         if (self.isShuttingDown || !self.assistantStatusInputSuppressed ||
             generation != self.assistantStatusGeneration || self.pendingSpeechUtterances.count != 0) { return; }
         BOOL resume = self.assistantStatusResumeRecognition;
+        void (^copilotDone)(BOOL) = self.copilotSpeechCompletion;
+        BOOL spoken = self.copilotSpeechFinished;
+        self.copilotSpeechCompletion = nil;
+        self.copilotSpeechFinished = NO;
         self.assistantStatusResumeRecognition = NO;
         [self teardownSpeechRecognition];
         self.recognitionContainsSpeechOutput = NO;
         self.currentTextInput = @"";
         self.assistantStatusInputSuppressed = NO;
+        self.copilotSpeechStopOnly = NO;
         // Avoid didFinishProcessingSpeech: that delegate opens a Gemini wake
         // window. An assistant status must preserve the existing wake state.
         if (resume && self.microphoneTapInstalled && !self.hologramRecordingOwnsMicrophone) {
             [self startRecognizer];
         }
+        if (copilotDone) {
+            if (!spoken || !resume) { copilotDone(spoken); }
+            else { [self finishCopilotSpeechWhenReady:generation deadline:NSProcessInfo.processInfo.systemUptime + 2
+                                           completion:copilotDone]; }
+        }
+    });
+}
+
+- (void)finishCopilotSpeechWhenReady:(NSUInteger)generation deadline:(NSTimeInterval)deadline
+                         completion:(void (^)(BOOL))completion
+{
+    if (self.isShuttingDown || self.hologramRecordingOwnsMicrophone || generation != self.assistantStatusGeneration) {
+        completion(NO); return;
+    }
+    if (self.isLocalCopilotVoiceReady) { completion(YES); return; }
+    if (NSProcessInfo.processInfo.systemUptime >= deadline) { completion(NO); return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self finishCopilotSpeechWhenReady:generation deadline:deadline completion:completion];
     });
 }
 
@@ -1329,6 +1453,10 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         return;
     }
     self.isShuttingDown = YES;
+    void (^copilotDone)(BOOL) = self.copilotSpeechCompletion;
+    self.copilotSpeechCompletion = nil;
+    self.copilotSpeechStopOnly = NO;
+    self.copilotSpeechFinished = NO;
     self.assistantStatusGeneration += 1;
     self.assistantStatusInputSuppressed = NO;
     self.assistantStatusResumeRecognition = NO;
@@ -1343,6 +1471,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     self.speechQueueCancellationInProgress = YES;
     [self.avSpeechSynthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
     self.speechQueueCancellationInProgress = NO;
+    if (copilotDone) { copilotDone(NO); }
 }
 
 
