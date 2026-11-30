@@ -2,8 +2,7 @@
 
 ## Operator model
 
-Autonomy is a separate controller mode, not the existing per-action Gemini
-approval console. A paired ROBController starts one versioned session with:
+A paired ROBController can start one versioned autonomy session with the following limits. The current [Copilot guide](chatgpt-copilot.md) also describes the local voice workflow.
 
 - a unique session ID and monotonic sequence;
 - the controller ID and an optional addressed Cerebro ID (the current v2
@@ -35,8 +34,7 @@ turn, gaze update, idle motion, or conversational response.
 5. turns toward the clearer side when an obstacle is within 0.8 m;
 6. turns back toward the captured center near the zone boundary;
 7. adds occasional small course changes for less mechanical-looking motion;
-8. supplies occasional bounded social prompts to the existing Gemini Live
-   camera/audio conversation, whose text still speaks through `ROBSpeechBox`.
+8. supplies occasional bounded social prompts to local dialogue for playback through `ROBSpeechBox`.
 
 The coordinator writes a fresh `Autonomous` controller model; it does not bypass
 `ROBSerialBox` or the Arduino heartbeat. When no fresh model exists,

@@ -1,5 +1,7 @@
 # Headless arm authorization
 
+For a movement proposed by Astra in the foreground Copilot workflow, listen for the full action and its fresh two-word challenge. A matching final utterance from the robot Mac’s microphone authorizes one supported operation. The Copilot guide covers filming notices, cancellation and the supported arm and base scopes. [Spoken Copilot commands and approvals](chatgpt-copilot.md)
+
 Arm operations requested by Cerebro may be authorized on the connected **Vision
 Pro or iPhone controller**, or by a **final local microphone acknowledgement**
 after ROB asks exactly **“Can I move my arms?”** The complete pending scope is

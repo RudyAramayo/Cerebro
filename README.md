@@ -2,7 +2,7 @@
 
 ## ChatGPT Copilot
 
-The development build sends operator commands to GPT-6.2 Astra through a local Codex installation signed in with ChatGPT. Open **Window → ChatGPT Copilot** to send a command and inspect its result. The two previous Live APIs are retired. Existing API keys do not activate them. For setup, camera sharing, supported actions and recovery, read the [illustrated Copilot guide](docs/chatgpt-copilot.md) or the [Orbitus operator guide](https://www.orbitusrobotics.com/products/cerebro/#chatgpt-copilot).
+The development build sends operator commands to GPT-6.2 Astra through a local Codex installation signed in with ChatGPT. Say **“ROB, check robot status”** or open **Window → ChatGPT Copilot** to type a command and inspect its result. For spoken movement approval, listen for the exact proposal and its fresh two-word challenge. The two previous Live APIs are retired. Existing API keys do not activate them. For setup, camera sharing, supported actions and recovery, read the [illustrated Copilot guide](docs/chatgpt-copilot.md) or the [Orbitus operator guide](https://www.orbitusrobotics.com/products/cerebro/#chatgpt-copilot).
 
 ## Always-on macOS operation
 
@@ -396,11 +396,7 @@ It writes one neutral/braked base frame and then stops USB writes, allowing the
 existing Arduino heartbeat deadman to de-energize the treads instead of keeping
 it alive with a stale nonzero command.
 
-General picking remains unavailable outside the bounded experimental left-arm
-recycling task. Joint feedback, model IK and a local task executor exist, but
-camera-to-arm calibration, complete environment collision checking and measured
-grasp/placement verification still require commissioning. Accepted gripper
-commands never count as a verified successful pickup.
+The Copilot can request a bounded left-arm can-recycling routine, right-arm pickup and hold, or a grasp for an object already between the jaws. Admission depends on the chosen operation and current sensing, registration, clearance, ownership and approval. Physical grasp and placement require observed evidence. [Supported Copilot actions](docs/chatgpt-copilot.md)
 
 For current operator conversation setup, see the [ChatGPT Copilot guide](docs/chatgpt-copilot.md). Local perception and authenticated controller video are independent of operator chat.
 See [Gemini robotics, stage-show, and local action plan](docs/gemini-robotics-stage-action-plan.md)
