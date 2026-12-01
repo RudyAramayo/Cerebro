@@ -23,9 +23,12 @@ FOUNDATION_EXPORT NSString * _Nonnull ROBResolvedSpeechAcknowledgementPhrase(voi
 /// Returns the end of a leading "Hey Rob" address, or NSNotFound for ordinary speech.
 FOUNDATION_EXPORT NSUInteger ROBLocalWakePrefixLength(NSString * _Nullable transcript);
 FOUNDATION_EXPORT BOOL ROBLocalConversationEndPhrase(NSString * _Nullable transcript);
+/// Match only the dedicated addressed local command grammar. Matching text alone confers no authority.
+FOUNDATION_EXPORT NSString * _Nullable ROBLocalPowerCommand(NSString * _Nullable transcript);
 /// Local interruption only; this predicate never grants positive authority.
 FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable transcript);
 
+@class ROBSpeechBox;
 @protocol ROBSpeechDelegate <NSObject>
 
 - (void)willStartProcessingSpeech;
@@ -36,6 +39,7 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 @optional
 - (void)localMicrophoneInputWasInterrupted;
 - (void)didRecognizeLocalConversationEnd;
+- (void)speechBox:(ROBSpeechBox *)source didRecognizeLocalPowerCommand:(NSString *)command;
 - (void)didRecognizeLocalPriorityStop:(NSString *)transcript;
 /// Exactly one clean final transcript, captured by the on-device recognizer.
 - (void)didRecognizeLocalMicrophoneText:(NSString *)transcript;
@@ -73,6 +77,8 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 - (void) sayItIfNotQueued:(NSString *)stringToSpeak;
 - (void)sayIt:(NSString *)stringToSpeak completion:(void (^ _Nullable)(BOOL finished))completion;
 /// Main-thread, local speech only. Never routes text to Gemini or authorization.
+/// Available exactly once while delivering a clean final microphone power directive to its delegate.
+- (BOOL)consumeLocalPowerCommand:(NSString *)command;
 - (BOOL)sayAssistantStatus:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
 /// These local utterances preserve the microphone's priority Stop lane. Completion
 /// runs after the speaker tail and restoration of a fresh recognition request.

@@ -277,6 +277,7 @@ static NSTimeInterval const kControllerSnapshotFreshnessSeconds = 0.6;
 @property (readwrite, assign) float actualSpeedL;
 @property (readwrite, assign) float actualSpeedR;
 @property (readwrite, assign) BOOL masterControllerInputWasFresh;
+@property (atomic, readwrite) BOOL baseOutputMayBeMoving;
 @property (readwrite, assign) NSTimeInterval lastControllerRenderUptime;
 @property (readwrite, assign) int lastVisionNeckPanTarget;
 @property (readwrite, assign) int lastVisionNeckTiltTarget;
@@ -1593,7 +1594,9 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
     NSString *command = [NSString stringWithFormat:@"~+0001,+0000,+0001,+0000,+0001,+0000,%+05d",(int)lround(percent*32)];
     if (percent != 0) [ROBFixedHeadBodyMotionIdentity invalidate];
     NSData *bytes = [command dataUsingEncoding:NSUTF8StringEncoding];
-    return write(serialFileDescriptor_base, bytes.bytes, bytes.length) == (ssize_t)bytes.length;
+    ssize_t written = write(serialFileDescriptor_base, bytes.bytes, bytes.length);
+    [self recordBasePowerDemand:command bytesWritten:written expected:bytes.length];
+    return written == (ssize_t)bytes.length;
 }
 
 - (void)endAnimationOutputs {
@@ -3997,6 +4000,15 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
     [self refreshSerialList_maestro:self.maestroSerialStatusText ?: @"Discovering Maestro by USB identity…"];
 }
 
+// Keep command evidence separate from shaft feedback. An incomplete neutral packet
+// cannot clear a previously commanded drive. Non-motion serial traffic has no effect.
+- (void)recordBasePowerDemand:(NSString *)packet bytesWritten:(ssize_t)written expected:(NSUInteger)expected
+{
+    if (written <= 0 || ![packet hasPrefix:@"~"]) return;
+    if ([ROBFixedHeadBodyMotionIdentity baseCommandMayMove:packet]) self.baseOutputMayBeMoving = YES;
+    else if ((NSUInteger)written == expected) self.baseOutputMayBeMoving = NO;
+}
+
 // send a string to the serial port
 - (void) writeString: (NSString *) str serialFileDescriptor:(int)serialFileDescriptor {
     if (serialFileDescriptor == serialFileDescriptor_base && self.animationLACTActive &&
@@ -4012,6 +4024,7 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
         NSUInteger byteCount = [str lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
         ssize_t written = write(serialFileDescriptor, [str cStringUsingEncoding:NSUTF8StringEncoding], byteCount);
         if (serialFileDescriptor == serialFileDescriptor_base) {
+            [self recordBasePowerDemand:str bytesWritten:written expected:byteCount];
             [[ROBControlLatencyDiagnostics shared]
                 recordSerialWriteMilliseconds:(NSProcessInfo.processInfo.systemUptime - started) * 1000.0
                 succeeded:written >= 0 && (NSUInteger)written == byteCount];

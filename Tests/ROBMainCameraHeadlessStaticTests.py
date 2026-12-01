@@ -280,10 +280,10 @@ def main() -> None:
     automatic_name = automatic_names[0]
     automatic_demand = swift_bool_property(CAMERA, automatic_name)
     require(
-        "ROBMLXRuntime.shared.mainCameraDetectionEnabled" in automatic_demand
-        and "ROBDynamicDetectorRegistry.shared" in automatic_demand
-        and "processingFramesPerSecond(for: .mainCamera)" in automatic_demand,
-        "Local main-camera demand no longer reflects automatic MLX and detector analysis",
+        "ROBDynamicDetectorRegistry.shared" in automatic_demand
+        and "processingFramesPerSecond(for: .mainCamera) > 0" in automatic_demand
+        and "!ROBCameraPower.isStandby" in reconcile,
+        "Local room awareness needs a positive processing rate and must honor camera standby",
     )
 
     view_did_load = braced_declaration(CAMERA, "override func viewDidLoad()")

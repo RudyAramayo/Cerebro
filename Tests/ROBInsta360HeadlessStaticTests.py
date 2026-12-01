@@ -95,7 +95,7 @@ def main() -> None:
         "Headless Insta360 stop no longer releases its owned runtime",
     )
     require(
-        "guard self.desiredRunning else { return }" in recover
+        "guard !ROBCameraPower.isStandby, self.desiredRunning else { return }" in recover
         and "self.cancelRuntime()" in recover
         and "self.connect(generation: self.generation)" in recover,
         "Wake recovery no longer rebuilds a previously-running session",
@@ -103,7 +103,7 @@ def main() -> None:
 
     # Decoder demand must react to settings even when no diagnostics window has
     # ever been constructed. Both detector and MLX preferences feed one handler.
-    initializer = braced_declaration(CAMERA_SERVICE, "private override init()")
+    initializer = braced_declaration(CAMERA_SERVICE, "@nonobjc init(session: URLSession)")
     require(
         initializer.count("selector: #selector(perceptionSettingsDidChange(_:))") == 2
         and "name: .robDetectorSettingsDidChange" in initializer
@@ -124,7 +124,7 @@ def main() -> None:
         CAMERA_SERVICE, "private var localAnalysisNeedsFrames: Bool"
     )
     require(
-        "geminiVideoDemandActive || localAnalysisNeedsFrames" in analysis_demand
+        all(token in analysis_demand for token in ("geminiVideoDemandActive", "localControlDemandActive", "localAnalysisNeedsFrames"))
         and "processingFramesPerSecond(for: .insta360) > 0"
         in local_analysis_demand
         and "ROBMLXRuntime.shared.insta360DetectionEnabled"
@@ -212,7 +212,7 @@ def main() -> None:
     )
     require(
         "ROBMLXRuntime.shared.insta360DetectionEnabled" in perception_offer
-        and 'source: "insta360-preview"' in perception_offer
+        and "source: ROBMLXVisionSource.insta360Preview" in perception_offer
         and 'enabled("generic-objects", source: .insta360)' in perception_offer
         and "ROBSceneSnapshotStore.shared.updateObjects(objects)" in perception_offer,
         "The panoramic perception consumer no longer supplies robot scene context",

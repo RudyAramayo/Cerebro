@@ -412,6 +412,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 @property (nonatomic, copy) void (^copilotVoiceDecision)(NSString *);
 @property (nonatomic, copy) void (^copilotReviewReply)(NSDictionary *);
 @property (nonatomic, strong) NSUUID *copilotSpokenTurn;
+@property (nonatomic, strong) NSUUID *localSleepAnnouncement;
 @property (nonatomic, assign) NSTimeInterval copilotVoiceAttentionUntil;
 @property (nonatomic, strong) NSUUID *copilotVoiceInteractionID;
 @property (nonatomic, strong) NSUUID *copilotReviewToken;
@@ -1466,6 +1467,8 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 
 - (NSString *)copilotCameraOwnerBlock
 {
+    if (ROBCameraPower.isStandby)
+        return @"Camera capture is in standby. Use the local microphone to turn cameras on.";
     if (![[ROBBubbleRuntime shared] accessoryOutputsParkedForCamera])
         return @"Camera head paused. The accessory startup must finish with both relay outputs commanded off.";
     if (![self.serialBox.masterControllerID isEqual:@"Brain"] || self.runtimeIsShuttingDown ||
@@ -1553,6 +1556,8 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         @"detail":availableViews.count ? @"Reviewed native camera viewpoints are available." : viewBlocks[@"hands"]};
     state[@"attention_scene"] = ROBCopilotRoomAttention.sceneStatus;
     state[@"room_attention"] = self.copilotRoomAttentionStatus;
+    state[@"camera_power_standby"] = @(ROBCameraPower.isStandby);
+    state[@"camera_power_status"] = ROBCameraPower.statusText;
     state[@"front_image_ready"] = @([CameraViewController copilotFrontImageReady]);
     state[@"single_fresh_person"] = @([self hasFreshCopilotCameraPerson]);
     return state;
@@ -1962,6 +1967,10 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         reply(@{@"status": @"rejected", @"detail": @"Unsupported copilot tool or arguments."});
         return;
     }
+    if (validArm && ![command isEqual:@"status"] && ![command isEqual:@"prepare"] && ROBCameraPower.isStandby) {
+        reply(@{@"status":@"blocked", @"detail":@"This arm operation needs camera capture. The cameras are in standby."});
+        return;
+    }
     if ((validArm || validLoiter) && ![command isEqual:@"status"]) {
         [self endCopilotRoomAttention:@"A new physical task superseded room attention."];
     }
@@ -2222,6 +2231,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (void)copilotWorkspaceWillSleep:(NSNotification *)notification
 {
+    [ROBCameraPower cancelPendingSleep];
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
     self.copilotMayStartAttentionAfterReply = nil;
@@ -3646,6 +3656,103 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     else if (stopOther) [self applyPrioritySoftwareStopWithReason:reason];
 }
 
+// Only motion with a live owner needs the physical stop path. A queued review
+// or a model turn can be revoked without issuing an idle arm/base command.
+- (BOOL)localPowerHasActiveMotion
+{
+    return self.localArmRoutineCallID || self.localAmberGestureCallID || self.localShowMotionCallID ||
+        self.stageShowCoordinator.isRunning || self.autonomyCoordinator.active || self.followPersonCoordinator.active ||
+        self.followingMode || self.serialBox.baseOutputMayBeMoving || [ROBLocalAgentBridge shared].cameraHoldActive ||
+        [ROBArmRoutineCoordinator shared].ownsPhysicalMotion || [ROBRecycleMissionCoordinator shared].active ||
+        [ROBTorsoControlCenter shared].hasReviewedTurn || [ROBTorsoControlCenter shared].isLocalLeverHeld ||
+        [ROBTorsoControlCenter shared].isArmed || [ROBAmberGestureExecutor shared].isExecuting ||
+        [ROBAnimationPlayback shared].isRunning || [ROBGripperStartupCalibration shared].isRunning ||
+        [ROBControllerArmApproval shared].manualArmSessionActive;
+}
+
+- (BOOL)localPowerMustDeferSleep
+{
+    return [self localPowerHasActiveMotion] || self.pendingRobotActionRequests.count || self.handWaveFocusTimer ||
+        [ROBNeckQRCalibration shared].isRunning || self.serialBox.safeNeckStartupInProgress ||
+        self.serialBox.neckCommandReadyAtUptime > NSProcessInfo.processInfo.systemUptime ||
+        [ROBControllerArmApproval shared].standingCanCampaignMayHoldPayload;
+}
+
+- (void)publishLocalPowerResult:(NSString *)message
+{
+    if (!message.length || self.runtimeIsShuttingDown) return;
+    [self publishCopilotVoiceStatus:message];
+    [self.speechBox sayCopilotReadback:message completion:nil];
+}
+
+- (void)speechBox:(ROBSpeechBox *)source didRecognizeLocalPowerCommand:(NSString *)command
+{
+    if (!source || source != self.speechBox || self.runtimeIsShuttingDown || !NSThread.isMainThread ||
+        ![@[@"sleep", @"cameras_off", @"cameras_on"] containsObject:command ?: @""] || ![source consumeLocalPowerCommand:command]) return;
+    BOOL sleep = [command isEqual:@"sleep"];
+    BOOL deferSleep = sleep && [self localPowerMustDeferSleep];
+    BOOL moving = [self localPowerHasActiveMotion];
+    BOOL hadPendingTurn = self.copilotSpokenTurn || self.copilotReviewToken;
+    [self closeCopilotVoiceConversationWithAcknowledgement:NO];
+    if (!hadPendingTurn) [self.robAI cancelCopilot];  // Also cancels a pending typed turn or camera request.
+    if (![command isEqual:@"cameras_on"]) {
+        NSString *reason = @"Local microphone requested camera standby";
+        if ([ROBNeckQRCalibration shared].isRunning) [[ROBNeckQRCalibration shared] stop];
+        if (self.handWaveFocusTimer) [self stopHandWaveFocus];
+        if (moving) {
+            [self performOperatorPriorityStopWithReason:reason acknowledge:NO];
+        } else {
+            [[ROBArmRoutineCoordinator shared] cancelWithReason:reason];
+        }
+        [[ROBAmberDebugAuthority shared] revoke];
+        [self cancelPendingGeminiRobotActionsWithReason:reason];
+        for (NSString *callID in self.pendingRobotActionRequests.allKeys) {
+            ROBRobotActionMessage *request = self.pendingRobotActionRequests[callID];
+            if (!request || self.pendingRobotActionCancellations[callID]) continue;
+            ROBRobotActionMessage *cancel = [ROBRobotActionMessage actionCancelWithCallID:callID reason:reason
+                senderID:self.robotActionSenderID recipientID:request.recipientID];
+            self.pendingRobotActionCancellations[callID] = cancel;
+            [self sendRobotActionMessage:cancel];
+        }
+    }
+    NSUUID *dialogue = nil;
+    if (!sleep) {
+        // Power state is independent from speech. Keep a bounded ordinary conversation
+        // open even while capture devices or recordings are finishing asynchronously.
+        dialogue = NSUUID.UUID;
+        self.copilotVoiceInteractionID = dialogue;
+        self.copilotVoiceAttentionUntil = DBL_MAX;
+        [self armCopilotConversationIdleTimer:dialogue];
+    }
+    if (deferSleep) command = @"cameras_off";
+    __block NSUUID *announcement = nil;
+    [ROBCameraPower performCommand:command announce:^(NSString *message, void (^proceed)(void)) {
+        announcement = NSUUID.UUID;
+        self.localSleepAnnouncement = announcement;
+        [self publishCopilotVoiceStatus:message];
+        void (^afterAnnouncement)(BOOL) = ^(BOOL spoken) {
+            if (![announcement isEqual:self.localSleepAnnouncement]) return;
+            if (!spoken || self.runtimeIsShuttingDown || [self localPowerMustDeferSleep] ||
+                self.copilotVoiceInteractionID || self.copilotReviewToken || self.copilotCameraSession) {
+                [ROBCameraPower cancelPendingSleep];  // The coordinator reports the cancellation once.
+                return;
+            }
+            proceed();
+        };
+        if (![self.speechBox sayCopilotReadback:message completion:afterAnnouncement]) afterAnnouncement(NO);
+    } completion:^(NSString *message) {
+        if ([announcement isEqual:self.localSleepAnnouncement]) self.localSleepAnnouncement = nil;
+        if (!message.length || self.runtimeIsShuttingDown) return;
+        NSString *outcome = deferSleep ? [message stringByAppendingString:@" Mac sleep deferred while the robot settles. Ask again when it is idle."] : message;
+        if (moving && ![command isEqual:@"cameras_on"]) outcome = [@"Motion hold requested. " stringByAppendingString:outcome];
+        if (!dialogue) { [self publishLocalPowerResult:outcome]; return; }
+        if ([dialogue isEqual:self.copilotVoiceInteractionID]) {
+            [self publishCopilotVoiceStatus:outcome];
+            [self readCopilotConversationReply:outcome interaction:dialogue];
+        }
+    }];
+}
+
 - (void)didRecognizeLocalConversationEnd
 {
     [self closeCopilotVoiceConversationWithAcknowledgement:YES];
@@ -3656,10 +3763,13 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     // Only a final recognition from the local on-device microphone enters here.
     NSString *text = [transcript stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!text.length || self.runtimeIsShuttingDown) { return; }
+    // Main receives ordinary dictated words, never the authority to replay a reserved power phrase.
+    if (ROBLocalPowerCommand(text)) return;
     if (ROBLocalConversationEndPhrase(text)) { [self didRecognizeLocalConversationEnd]; return; }
     if (ROBLocalSpeechContainsPriorityStop(text)) { [self didRecognizeLocalPriorityStop:text]; return; }
     NSUInteger prefix = ROBLocalWakePrefixLength(text);
     BOOL addressed = prefix != NSNotFound;
+    if (addressed) [ROBCameraPower cancelPendingSleep];
     if (!addressed && NSProcessInfo.processInfo.systemUptime >= self.copilotVoiceAttentionUntil) {
         if (self.stageShowCoordinator.isRunning) { [self inputText:text]; return; }
         if ([[ROBFaceRecognitionService shared] noteConversationTranscript:text]) { [self appendConversationText:text fromUser:YES]; }
@@ -3721,6 +3831,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 - (void) inputText:(NSString *)textInput
 {
     textInput = [[textInput stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    if (ROBLocalPowerCommand(textInput)) return;
     NSLog(@"Apple Speech heard: %@", textInput);
     // Interrupt before wake-word, local arm-command and online turn routing.
     if (ROBLocalSpeechContainsPriorityStop(textInput)) {
@@ -3810,10 +3921,10 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     self.audioInputTaskController.textView.string = [self.audioInputTaskController.textView.string stringByAppendingString:[NSString stringWithFormat:@"\n%@\n",textInput]];
 }
 
-- (void)performOperatorPriorityStopWithReason:(NSString *)reason
+- (void)performOperatorPriorityStopWithReason:(NSString *)reason acknowledge:(BOOL)acknowledge
 {
     if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self performOperatorPriorityStopWithReason:reason]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ [self performOperatorPriorityStopWithReason:reason acknowledge:acknowledge]; });
         return;
     }
     [self.robAI cancelDualDialogue];
@@ -3827,7 +3938,12 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     (void)[[ROBAmberGestureExecutor shared] requestPriorityHold];
     // Hold only: no lowering, gripper command or automatic return is scheduled.
     // The acknowledgement contains no token that can trigger local Stop.
-    [self.speechBox sayIt:@"Hold requested."];
+    if (acknowledge) [self.speechBox sayIt:@"Hold requested."];
+}
+
+- (void)performOperatorPriorityStopWithReason:(NSString *)reason
+{
+    [self performOperatorPriorityStopWithReason:reason acknowledge:YES];
 }
 
 - (void)didRecognizeLocalPriorityStop:(NSString *)transcript
@@ -4342,6 +4458,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (void)shutdownCerebroRuntime
 {
+    [ROBCameraPower cancelPendingSleep];
     if (self.runtimeIsShuttingDown) {
         return;
     }
@@ -4408,6 +4525,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         @"appVersion": [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
         @"build": [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"",
         @"copilotMicrophoneReady": @(self.speechBox.isLocalCopilotVoiceReady),
+        @"cameraPowerStandby": @(ROBCameraPower.isStandby),
+        @"cameraPowerStatus": ROBCameraPower.statusText,
         @"copilotVoiceInput": self.speechBox.copilotVoiceInputDiagnostics ?: @{},
         @"copilotFilmingGroupConfigured": @(ROBCopilotFilmingNotice.configured),
         @"copilotVoiceReviewPending": @(self.copilotReviewToken != nil),
@@ -4426,7 +4545,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (NSDictionary *)localAgentNudgeAxis:(NSString *)axis delta:(NSInteger)delta expected:(NSDictionary<NSString *, NSNumber *> *)expected
 {
-    if (![NSThread isMainThread] || ![ROBLocalAgentBridge shared].cameraHoldActive
+    if (ROBCameraPower.isStandby || ![NSThread isMainThread] || ![ROBLocalAgentBridge shared].cameraHoldActive
         || delta == 0 || delta < -100 || delta > 100
         || (![[self localAgentStatus][@"cameraAdjustmentAvailable"] boolValue])) {
         return @{@"accepted": @NO, @"error": @"Camera is not held, idle and settled, or the nudge is outside its bound."};
@@ -4465,6 +4584,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (void)applyPrioritySoftwareStopWithReason:(NSString *)reason
 {
+    [ROBCameraPower cancelPendingSleep];
     [[ROBTorsoControlCenter shared] cancelReviewedTurn];
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
@@ -5972,6 +6092,11 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (text.length == 0) {
         NSBeep();
+        return;
+    }
+    if (ROBLocalPowerCommand(text)) {
+        [self publishLocalPowerResult:@"Use the microphone for local power commands."];
+        self.speechTextView.string = @"";
         return;
     }
     NSString *shortCommand = [text.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.punctuationCharacterSet];

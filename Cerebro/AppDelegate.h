@@ -10,6 +10,7 @@
 
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 
+- (void)applyLegacyCameraStandby:(BOOL)standby;
 - (IBAction)showPythonSettings:(id)sender;
 - (IBAction)showGeminiSettings:(id)sender;
 - (IBAction)showInsta360Settings:(id)sender;

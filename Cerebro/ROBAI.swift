@@ -302,6 +302,10 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
     @objc(sendCopilotText:includeFrontCamera:voiceContext:completion:)
     @MainActor public func sendCopilotText(_ text: String, includeFrontCamera: Bool, voiceContext: [String: Any],
                                             completion: @escaping (String) -> Void) {
+        if ROBLocalPowerCommand(text) != nil {
+            completion("Use the microphone for local power commands.")
+            return
+        }
         let interactionID = voiceContext["source"] as? String == "local_microphone" ? voiceContext["interaction_id"] as? String : nil
         ROBAstraCopilot.shared.send(text, includeFrontCamera: includeFrontCamera, voiceContext: voiceContext, currentMicrophoneTurn: { [weak self] in
             guard let self, let interactionID else { return false }

@@ -2,9 +2,11 @@
 
 ## ChatGPT Copilot
 
-The development build sends operator commands to GPT-6.2 Astra through a local Codex installation signed in with ChatGPT. Say **“Hey Rob”**, listen for **“Listening,”** and give your request. You can also say **“Hey Rob, turn your head around as far as you can”** in one sentence. Continue without repeating the wake phrase until you say **“stop listening”** or **“Rob, go to sleep,”** or the conversation has been idle for 45 seconds. **Window → ChatGPT Copilot** shows the voice state and accepts typed requests.
+The development build sends operator commands to GPT-6.2 Astra through a local Codex installation signed in with ChatGPT. Say **“Hey Rob”**, listen for **“Listening,”** and give your request. You can also say **“Hey Rob, turn your head around as far as you can”** in one sentence. Continue without repeating the wake phrase until you say **“stop listening”** or the conversation has been idle for 45 seconds. **Window → ChatGPT Copilot** shows the voice state and accepts typed requests.
 
 Your recognized words go directly to Astra. It reads live travel limits and chooses a pan for the requested view. A conversation can start a short room-attention interval automatically. ROB can speak to a person you name, orient its head toward one visible person and inspect the front camera when a visual question needs more detail. Conversation and head-only pan need no spoken approval. ROB announces the camera movement for filming. These features work with the arms offline and the lidar powered off. Ask what the arms, grippers, treads, torso and three neck axes can do for your task. The body inventory distinguishes supervised motion from model-only previews. To approve an arm, torso, base or three-axis framing task, listen to the complete readback, then say **“ROB approve”** and its fresh two-word challenge.
+
+Use **“Rob, cameras off”** to suspend camera capture and keep talking. **“Rob, go to sleep”** requests camera shutdown and Mac sleep. Wake the Mac normally when you return. Bare **“Hey Rob”** can resume conversation while capture stays off. Say **“Rob, cameras on”** to restore the configured cameras. These power commands run locally. A camera can still receive power through USB after capture stops.
 
 Cerebro restores bounded conversation text for the signed-in account after relaunch. Both previous Live APIs are disabled. For setup, camera sharing, supported actions and recovery, read the [illustrated Copilot guide](docs/chatgpt-copilot.md) or the [Orbitus operator guide](https://www.orbitusrobotics.com/products/cerebro/#chatgpt-copilot).
 
@@ -12,8 +14,8 @@ Cerebro restores bounded conversation text for the signed-in account after relau
 
 Cerebro takes an atomic per-user process lock before AppKit starts, so an
 installed copy and an Xcode Debug copy cannot initialize robot hardware or
-network listeners at the same time. It also performs an immediate camera,
-dependency, and lidar health pass after macOS wakes.
+network listeners at the same time. After macOS wakes, health checks respect the
+operator’s camera suspension and RPLidar helper setting.
 
 The shared **Cerebro** Xcode scheme installs every successful Debug or Release
 build into `/Applications/Cerebro.app`. Its **Install Cerebro** target depends on

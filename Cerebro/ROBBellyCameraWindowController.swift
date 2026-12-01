@@ -73,6 +73,10 @@ import AVFoundation
         
         let manager = CameraManager(containerView: containerView, role: .belly)
         manager.delegate = self
+        manager.reconcileAfterPowerChange = { [weak self] in
+            self?.cameraSessionIsRequested = false
+            self?.reconcileCameraSession()
+        }
         manager.recordingFrameHandler = { frameSet in
             ROBRecordingCoordinator.shared.offerCameraFrame(role: .belly, frameSet: frameSet)
             ROBArmRoutineVision.shared.offer(frameSet, role: .belly)
@@ -276,7 +280,7 @@ import AVFoundation
     }
 
     private func reconcileCameraSession() {
-        guard let bellyCameraManager else { return }
+        guard !ROBCameraPower.isStandby, let bellyCameraManager else { return }
         let shouldRun = cameraViewIsVisible
             || qrCalibrationCaptureID != nil
             || armRoutineDemand

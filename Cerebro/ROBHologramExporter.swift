@@ -17,6 +17,9 @@ import Darwin
     private var movieAudioRecorder: AVAudioRecorder?
     private var movieAudioURL: URL?
     private var movieDetailScale = 1
+    private var pendingMovieSavePanels = 0
+    private var standbyMovie: (frames: [MovieFrame], audio: URL?, detail: Int, folder: URL)?
+    private var movieRequestGeneration = 0
     private var latestExportedUSDZ: URL?
     private var airDropServer: Process?
     private var airDropStopTimer: Timer?
@@ -67,6 +70,7 @@ import Darwin
     public func capture(_ frame: ROBDepthCloudFrame) {
         let now = CACurrentMediaTime()
         lock.lock()
+        guard !ROBCameraPower.isStandby else { lock.unlock(); return }
         latestFrame = frame
         let shouldCaptureMovieFrame = isMovieRecording &&
             now - lastMovieFrameAt >= 0.125 && now - movieStartedAt <= 15
@@ -90,9 +94,14 @@ import Darwin
     }
 
     public func startMovieRecording() {
-        guard !isMovieRecording else { return }
+        guard !isMovieRecording, !ROBCameraPower.isStandby, standbyMovie == nil else { return }
+        movieRequestGeneration += 1
+        let generation = movieRequestGeneration
         AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-            DispatchQueue.main.async { self?.beginMovieRecording(recordAudio: granted) }
+            DispatchQueue.main.async {
+                guard let self, generation == self.movieRequestGeneration, !ROBCameraPower.isStandby else { return }
+                self.beginMovieRecording(recordAudio: granted)
+            }
         }
     }
 
@@ -150,6 +159,54 @@ import Darwin
         NSSound.beep()
     }
 
+    /// Called on main before releasing the cameras. Keep the original frames/audio for retry on a failed export.
+    func finishForCameraStandby(completion: @escaping (Bool) -> Void) {
+        movieRequestGeneration += 1
+        lock.lock()
+        latestFrame = nil
+        let recording = isMovieRecording
+        if recording {
+            isMovieRecording = false
+            let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("ROB Recordings/Hologram-" + UUID().uuidString, isDirectory: true)
+            standbyMovie = (movieFrames, movieAudioURL, movieDetailScale, folder)
+            movieFrames.removeAll()
+        }
+        lock.unlock()
+        if recording {
+            movieAudioRecorder?.stop()
+            movieAudioRecorder = nil
+            movieAudioURL = nil
+            NotificationCenter.default.post(name: .ROBHologramDidEndAudioRecording, object: self)
+            NotificationCenter.default.post(name: .ROBHologramMovieRecordingStateDidChange, object: self)
+        }
+        guard let movie = standbyMovie else { completion(pendingMovieSavePanels == 0); return }
+        DispatchQueue.global(qos: .utility).async {
+            let saved: Bool
+            do {
+                // An audio-only capture can occur when the depth camera never supplied a frame.
+                if movie.frames.isEmpty {
+                    if let audio = movie.audio {
+                        try FileManager.default.createDirectory(at: movie.folder, withIntermediateDirectories: true)
+                        let target = movie.folder.appendingPathComponent("message.wav")
+                        try Data(contentsOf: audio, options: .mappedIfSafe).write(to: target, options: .atomic)
+                    }
+                } else {
+                    try self.exportMovie(frames: movie.frames, audioURL: movie.audio, detail: movie.detail, to: movie.folder)
+                }
+                saved = true
+            } catch { saved = false }
+            DispatchQueue.main.async {
+                if saved {
+                    self.standbyMovie = nil
+                    if let audio = movie.audio { try? FileManager.default.removeItem(at: audio) }
+                    if !movie.frames.isEmpty { self.latestExportedUSDZ = movie.folder.appendingPathComponent("hologram.usdz") }
+                }
+                completion(saved && self.pendingMovieSavePanels == 0)
+            }
+        }
+    }
+
     public func stopMovieRecordingInteractively() {
         lock.lock()
         guard isMovieRecording else { lock.unlock(); return }
@@ -170,11 +227,13 @@ import Darwin
             return
         }
         let panel = NSSavePanel()
+        pendingMovieSavePanels += 1
         panel.title = "Export AR Voxel Hologram Recording"
         panel.nameFieldStringValue = "rob-hologram-movie"
         panel.canCreateDirectories = true
         panel.isExtensionHidden = true
         panel.begin { [weak self] response in
+            defer { self?.pendingMovieSavePanels -= 1 }
             defer { if let audioURL { try? FileManager.default.removeItem(at: audioURL) } }
             guard response == .OK, let destination = panel.url else { return }
             do {

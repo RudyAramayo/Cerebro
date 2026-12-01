@@ -19,6 +19,7 @@ def method(marker):
 
 
 methods = "\n".join(method(marker) for marker in [
+    "- (void)sayIt:(NSString *)stringToSpeak completion:",
     "- (BOOL)sayAssistantStatus:(NSString *)text completion:",
     "- (BOOL)sayCopilotCue:(NSString *)text completion:",
     "- (BOOL)sayCopilotReadback:(NSString *)text completion:",
@@ -38,7 +39,7 @@ source = source[finish_start:]
 methods += "\n" + method("- (void)finishSpeechEventForSynthesizer:")
 source = saved
 matcher = "\n".join(method(token) for token in (
-    "NSUInteger ROBLocalWakePrefixLength(", "BOOL ROBLocalConversationEndPhrase(", "BOOL ROBLocalSpeechContainsPriorityStop("))
+    "NSUInteger ROBLocalWakePrefixLength(", "NSString *ROBLocalPowerCommand(", "BOOL ROBLocalConversationEndPhrase(", "BOOL ROBLocalSpeechContainsPriorityStop("))
 
 fixture = r'''
 #import <Foundation/Foundation.h>
@@ -46,9 +47,13 @@ fixture = r'''
 __MATCHER__
 @interface AVAudioPCMBuffer:NSObject @end
 @implementation AVAudioPCMBuffer @end
+@interface MockVoice:NSObject
+@property NSString *language;
+@end
+@implementation MockVoice @end
 @interface AVSpeechUtterance:NSObject
 @property NSString *speechString;
-@property id voice;
+@property MockVoice *voice;
 + (instancetype)speechUtteranceWithString:(NSString *)text;
 @end
 @implementation AVSpeechUtterance
@@ -66,6 +71,7 @@ enum {AVSpeechBoundaryImmediate=0};
 @property BOOL acceptsAuthorization;
 - (void)inputText:(NSString *)text;
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
+- (void)speechBox:(id)box didRecognizeLocalPowerCommand:(NSString *)command;
 - (void)didRecognizeLocalConversationEnd;
 - (void)didRecognizeLocalPriorityStop:(NSString *)text;
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text;
@@ -79,6 +85,7 @@ enum {AVSpeechBoundaryImmediate=0};
 @implementation Sink
 - (void)inputText:(NSString *)text {self.input++;}
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text {self.input++;}
+- (void)speechBox:(id)box didRecognizeLocalPowerCommand:(NSString *)command {}
 - (void)didRecognizeLocalConversationEnd {}
 - (void)didRecognizeLocalPriorityStop:(NSString *)text {self.stop++;}
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text {self.approval++;return self.acceptsAuthorization;}
@@ -90,6 +97,9 @@ enum {AVSpeechBoundaryImmediate=0};
 - (void)cancel {}
 @end
 @interface Box:NSObject
+@property NSString *robsPersonalVoice;
+- (void)sayIt:(NSString *)text completion:(void (^)(BOOL))done;
+@property NSString *pendingLocalPowerCommand;
 @property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,assistantStatusInputSuppressed;
 @property BOOL copilotSpeechStopOnly,copilotSpeechFinished,fixedListeningAcknowledgement,nativeCameraFilmingCue;
 @property BOOL isLocalCopilotVoiceReady;
@@ -128,6 +138,9 @@ static NSUInteger checks=0;
 static void pump(double seconds) {NSDate *end=[NSDate dateWithTimeIntervalSinceNow:seconds];
  while(end.timeIntervalSinceNow>0) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];}
 int main(){@autoreleasepool{
+ Box *overlap=[Box new]; [overlap sayIt:@"Hold requested." completion:nil];
+ pump(.05); CHECK(overlap.isSpeaking && overlap.pendingSpeechUtterances.count==1);
+ CHECK(![overlap sayCopilotReadback:@"Cameras are off. Mac sleep deferred." completion:nil]);
  Box *b=[Box new]; AVAudioPCMBuffer *mic=[AVAudioPCMBuffer new];
  b.recognitionGeneration=10;
  [b processLocalRecognitionTranscript:@"ordinary words" isFinal:NO generation:10];

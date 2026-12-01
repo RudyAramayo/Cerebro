@@ -10,20 +10,31 @@ final class ROBLocalObservationStore {
     private let depthEncoder = DispatchQueue(label: "rob.local-control.depth-copy", qos: .userInitiated)
     private let context = CIContext()
     private var frames: [String: CameraFrameSet] = [:]
+    private var generation: UInt64 = 0
     private var panorama: (jpeg: Data, received: Double, sequence: UInt64, generation: UInt64)?
     private var received: [String: UInt64] = [:]
     private var started: [String: Double] = [:]
     private var arrivals: [String: [Double]] = [:]
+
+    func discardFrames() {
+        lock.lock(); defer { lock.unlock() }
+        generation &+= 1
+        frames.removeAll()
+        panorama = nil
+        arrivals.removeAll()
+    }
     private var encodeBusy = false
     private var depthBusy = false
 
     func offer(_ frame: CameraFrameSet, role: CameraRole) {
         let key = role == .face ? "front" : "belly"
         lock.lock(); defer { lock.unlock() }
+        guard !ROBCameraPower.isStandby else { return }
         frames[key] = frame; count(key)
     }
     func offerPanorama(jpeg: Data, receivedAt: Date, sequence: UInt64, generation: UInt64) {
         lock.lock(); defer { lock.unlock() }
+        guard !ROBCameraPower.isStandby else { return }
         panorama = (jpeg, receivedAt.timeIntervalSince1970*1000, sequence, generation); count("panorama")
     }
     private func count(_ key: String) {
@@ -55,16 +66,23 @@ final class ROBLocalObservationStore {
             completion(.failure(ROBLocalControlError("Depth-only snapshots require a depth camera"))); return
         }
         lock.lock()
+        guard !ROBCameraPower.isStandby else {
+            lock.unlock()
+            completion(.failure(ROBLocalControlError("Cameras are in standby")))
+            return
+        }
         guard !(includeRGB ? encodeBusy : depthBusy) else { lock.unlock(); completion(.failure(ROBLocalControlError(includeRGB ? "Snapshot encoder busy; no camera frame queued" : "Depth snapshot busy; no camera frame queued"))); return }
+        let requestGeneration = generation
         let frame = frames[camera], pano = panorama
         if includeRGB { encodeBusy = true } else { depthBusy = true }; lock.unlock()
         (includeRGB ? encoder : depthEncoder).async {
             let start = ProcessInfo.processInfo.systemUptime
             func finish(_ result: Result<[String: Any], Error>) {
                 self.lock.lock()
+                let available = self.generation == requestGeneration && !ROBCameraPower.isStandby
                 if includeRGB { self.encodeBusy = false } else { self.depthBusy = false }
                 self.lock.unlock()
-                completion(result)
+                completion(available ? result : .failure(ROBLocalControlError("Camera access ended during this observation")))
             }
             do {
                 var result: [String: Any]

@@ -732,6 +732,34 @@ struct ROBCameraServiceStatusSnapshot: Sendable {
 }
 
 final class CameraViewController: NSViewController {
+    @objc(setCameraStandby:completion:)
+    static func setCameraStandby(_ standby: Bool, completion: @escaping (Bool) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard standby == ROBCameraPower.isStandby else { completion(false); return }
+        if standby {
+            ROBLocalObservationStore.shared.discardFrames()
+            ROBCopilotRoomAttention.invalidate()
+        }
+        let group = DispatchGroup()
+        var stopped = true
+        func collect(_ success: Bool) {
+            dispatchPrecondition(condition: .onQueue(.main))
+            stopped = stopped && success
+            group.leave()
+        }
+        for manager in CameraManager.instances.allObjects {
+            manager.reconcileAfterPowerChange?()
+            if standby {
+                group.enter()
+                manager.stopForStandby(completion: collect)
+            }
+        }
+        group.enter()
+        ROBInsta360CameraService.shared.setCameraStandby(standby, completion: collect)
+        group.notify(queue: .main) {
+            completion(stopped && ROBCameraPower.isStandby == standby)
+        }
+    }
     /// Metadata only. Reading status does not capture, encode or share an image.
     @objc static var copilotFrontImageReady: Bool {
         guard let front = ROBLocalObservationStore.shared.statistics()["front"] as? [String: Any],
@@ -746,7 +774,18 @@ final class CameraViewController: NSViewController {
     
     private var videoServer: ROBVideoServer?
     private var cameraViewIsVisible = false
-    private var latestFrameSet: CameraFrameSet?
+    private let latestFrameLock = NSLock()
+    private var storedFrame: CameraFrameSet?
+    private var latestFrameSet: CameraFrameSet? {
+        get {
+            latestFrameLock.lock(); defer { latestFrameLock.unlock() }
+            return ROBCameraPower.isStandby ? nil : storedFrame
+        }
+        set {
+            latestFrameLock.lock(); defer { latestFrameLock.unlock() }
+            storedFrame = ROBCameraPower.isStandby ? nil : newValue
+        }
+    }
     private var lastActiveProject = ROBDatasetManager.shared.activeProject
     private var lastMainCameraResolution = ROBMLXRuntime.shared.mainCameraResolution
     private var remoteVideoIsActive = false
@@ -839,6 +878,17 @@ final class CameraViewController: NSViewController {
 
         let manager = CameraManager(containerView: faceContainerView, role: .face)
         manager.delegate = self
+        manager.reconcileAfterPowerChange = { [weak self] in
+            if ROBCameraPower.isStandby {
+                self?.latestFrameSet = nil
+                self?.cameraLastFrameAt = nil
+                self?.personMaskImageView?.image = nil
+                self?.personMaskImageView_maskImage?.image = nil
+                self?.depthOverlayView.image = nil
+            }
+            self?.cameraSessionIsRequested = false
+            self?.reconcileCameraSession()
+        }
         manager.recordingFrameHandler = { frameSet in
             ROBRecordingCoordinator.shared.offerCameraFrame(role: .face, frameSet: frameSet)
             ROBArmRoutineVision.shared.offer(frameSet, role: .face)
@@ -1040,7 +1090,7 @@ final class CameraViewController: NSViewController {
     }
 
     private func reconcileCameraSession() {
-        guard let cameraManager else { return }
+        guard !ROBCameraPower.isStandby, let cameraManager else { return }
         let shouldRun = cameraViewIsVisible
             || armRoutineDemand
             || localControlDemand
@@ -1098,7 +1148,7 @@ final class CameraViewController: NSViewController {
         if lastActiveProject != currentProject || lastMainCameraResolution != currentResolution {
             lastActiveProject = currentProject
             lastMainCameraResolution = currentResolution
-            if cameraSessionIsRequested {
+            if cameraSessionIsRequested && !ROBCameraPower.isStandby {
                 // Forcibly reboot camera session to hot-swap model blob and load new resolution parameters dynamically
                 guard let cameraManager else {
                     cameraSessionIsRequested = false

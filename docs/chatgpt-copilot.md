@@ -18,7 +18,7 @@ Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the curre
 
 1. Say **“Hey Rob.”** When Cerebro answers **“Listening,”** give a request such as **“Turn your head around as far as you can.”** A request can also follow “Hey Rob” in the same sentence. A bare wake opens the microphone immediately. Head attention can begin with your next request.
 2. After Cerebro answers, continue in your own words. You can say **“Say hello to Sam”**, **“Look over here,”** or **“What color is the card I’m holding?”** You can leave the Copilot window closed.
-3. Say **“stop listening,” “end conversation,”** or **“Rob, go to sleep.”** Cerebro handles these requests on the Mac, closes the conversation and ends room attention. It also returns to standby after 45 seconds without a new request. The timer pauses while Astra works and speaks. Say **“Hey Rob”** to start again. **“ROB stop”** requests an immediate robot hold. If the speech recognizer hears only **“stop”** first, Cerebro also requests a hold and ends the conversation. For a conversation-only close, say **“end conversation.”**
+3. Say **“stop listening”** or **“end conversation”** to close dialogue and end room attention. The Mac stays awake. An open conversation also returns to standby after 45 seconds without a new request. The timer pauses while Astra works and speaks. Say **“Hey Rob”** to start again. **“ROB stop”** requests an immediate robot hold. If the speech recognizer hears only **“stop”** first, Cerebro also requests a hold and ends the conversation. For a conversation-only close, say **“end conversation.”** To put the Mac to sleep, use the addressed power command below.
 
 ![The Voice commands area shows that the open conversation is listening for a request.](images/chatgpt-copilot/command.webp)
 
@@ -28,13 +28,43 @@ Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the curre
 
 *After the conversation closes, say “Hey Rob” to start the next one.*
 
-If **Voice commands** shows **Waiting for local microphone input**, check the selected microphone and its input level in **System Settings → Sound → Input**. Allow Cerebro in **System Settings → Privacy & Security → Microphone** and **Speech Recognition**, then say **“Hey Rob”** again. Apple recognizes the command on the Mac. The final command text goes to the ChatGPT account used by Codex. Nearby voices can be heard during an open conversation. For actions that require approval, Cerebro accepts a fresh final microphone transcript containing the spoken challenge. It does not authenticate the speaker.
+If **Voice commands** shows **Waiting for local microphone input**, check the selected microphone and its input level in **System Settings → Sound → Input**. Allow Cerebro in **System Settings → Privacy & Security → Microphone** and **Speech Recognition**, then say **“Hey Rob”** again. Apple recognizes speech on the Mac. Conversation requests go to the ChatGPT account used by Codex. Cerebro handles wake, stop and power commands locally. Nearby voices can be heard during an open conversation. For actions that require approval, Cerebro accepts a fresh final microphone transcript containing the spoken challenge. It does not authenticate the speaker.
 
 ![The synthetic microphone recovery state shows Waiting for local microphone input in the Voice commands area.](images/chatgpt-copilot/microphone.webp)
 
 *This status appears when Cerebro is waiting for fresh microphone input after a spoken reply.*
 
 To type instead, enter the request in **Command** and choose **Send to Astra** or press **Command-Return**. Codex may supply the user-wide instructions configured for that macOS account. Review those instructions for private material before using this connection.
+
+### Save camera power or put the Mac to sleep
+
+Give these commands aloud at the robot microphone. Start with **“Rob”** or **“Hey Rob”** and give the power command in the same utterance, even if the conversation is already open. Cerebro handles these requests on the Mac. The command and the current camera picture stay out of the Astra turn. If a hologram recorder has exclusive use of the microphone, give the command after microphone input returns.
+
+1. **Keep talking with cameras off.** Say **“Rob, cameras off.”** The Mac and local microphone stay available. Continue with an ordinary follow-up during the open listening window, without repeating the wake phrase. Address ROB again for a power command. ROB reports **“Cameras are off. I’m still listening.”** once its capture services confirm shutdown. Cerebro stops front and belly camera capture, closes its OAK/DepthAI capture helpers and AVFoundation fallback sessions, and requests confirmation that any Insta360 network preview it owns has ended. A disconnected 360 camera with no active Cerebro session does not need to acknowledge the request. With capture suspended, visual questions have no current picture.
+
+![The Voice commands area shows the example camera-off result.](images/chatgpt-copilot/cameras-off.webp)
+
+*The native status area shows the result of camera suspension. This example uses simulated devices.*
+
+2. **Put the robot Mac to sleep.** Say **“Rob, go to sleep.”** Cerebro closes the conversation, finishes active training and footage recordings, and waits for camera shutdown. An active voxel movie is saved in a new **Hologram-…** folder under **Movies → ROB Recordings** when possible. It says **“Cameras are off. Putting the Mac to sleep.”** before asking macOS to sleep. The cue is audible evidence that camera shutdown completed. The subsequent macOS response records whether the system accepted sleep.
+
+![The Voice commands area shows an example local Mac sleep request.](images/chatgpt-copilot/sleep-request.webp)
+
+*The guide fixture displays the pre-sleep cue. The capture used a simulated status and made no sleep request.*
+
+3. **Wake and restore video when needed.** Wake the Mac using its normal wake control. A sleeping Mac cannot hear a wake phrase. After macOS is awake, **“Hey Rob”** opens voice conversation and leaves the cameras suspended. Say **“Rob, cameras on”** when you want Cerebro to resume its configured cameras. Allow time for cameras and helpers to reopen and produce a fresh frame before asking about the view.
+
+![The Voice commands area shows an example request to resume cameras.](images/chatgpt-copilot/cameras-on.webp)
+
+*The camera restore request allows capture to resume. A fresh front-camera image confirms that a view is available.*
+
+4. **Read an incomplete power request.** If a recording cannot finish saving or a camera does not confirm standby, Cerebro reports the reason and keeps the Mac awake. Check the affected recording or camera before repeating the command. If a hologram export panel is already open, finish or dismiss that export and give the power command again. A request made while the robot is moving, settling or may hold a can can stop the active task and defer Mac sleep. Ask again once the robot is idle and any payload is safe. A new addressed request or priority stop can cancel a pending sleep before Cerebro hands it to macOS. If macOS declines sleep after camera shutdown, the cameras stay off.
+
+![The Voice commands area gives the reason the example power request could not complete.](images/chatgpt-copilot/sleep-busy.webp)
+
+*This is a simulated incomplete request. Read the local result before assuming the cameras are off or the Mac is asleep.*
+
+Camera suspension persists across Mac wake and Cerebro relaunch. USB ports and externally powered cameras can continue supplying power when Cerebro releases capture. The Insta360 camera may stay powered independently. These commands control Cerebro’s use of the devices. Verify the device’s own power control when electrical isolation or prevention of USB wake is required.
 
 ### What ROB recalls after relaunch
 
@@ -140,15 +170,19 @@ In the main robot window, **Send to ROB** also submits an operator message. Appl
 
 ## Development verification
 
+In a workshop test of the installed camera-power build, loudspeaker playback reached the robot’s local microphone. After the camera-off command, the running front-camera helper exited, fresh frames stopped arriving and the last image cleared. The Mac remained awake with local microphone input available. With cameras still off, a spoken follow-up without the wake phrase received the requested “Microphone check complete” reply. A subsequent “Rob, cameras on” started a new helper and its front-camera frames resumed. The belly and panorama cameras were already idle during this check.
+
+The November 30 camera-power build passed isolated checks for the order of recording finalization, camera shutdown, spoken notification and host sleep. Tests covered a failed save, a camera that could not confirm shutdown and cancellation before macOS received a request. The production movie writer wrote synthetic frames to a readable MOV. These recording and sleep tests used generated data and a simulated host sleep request.
+
 The November 30 conversation-attention development build was signed, installed and restarted on the robot Mac. After startup, its microphone reported fresh samples, pan was available, the arms were offline and the RPLidar helper was configured to stay off. No motion, mission or voice review was active at the status check. Physical head tracking and conversation over moving motors were not exercised.
 
 In a November 30 signed-in Astra test, a greeting to Sam used no images, a question about a colored card used one generated image and received the correct answer, and an attention request checked head status and activated the simulated camera controller without sending another image. The test used no real people, microphones or motors.
 
 The earlier November 30 dynamic-motion development build was installed on the robot Mac and restarted with the robot idle. It received fresh microphone samples, transcribed an addressed request, and answered a follow-up without a second wake phrase. A separate loudspeaker question asking about the robot’s body capabilities could not be confirmed in that test. The head, arms, torso and treads were not exercised.
 
-That room test uncovered a request to go to sleep reaching Astra while the conversation stayed open. In the revised signed installation, both observed forms of the request passed local close checks against the installed code. A status-only workshop check reported available pan travel and separately identified the missing calibration and feedback for other movement requests.
+That room test uncovered a request to go to sleep reaching Astra while the conversation stayed open. In that earlier release, both observed forms closed the conversation locally. The power workflow above now gives the explicitly addressed sleep command a separate meaning. A status-only workshop check reported available pan travel and separately identified the missing calibration and feedback for other movement requests.
 
-On November 30 the signed development build passed isolated tests for operator-selected pan paths, clipping to the live envelope, calibrated framing, camera-room attention, cancellation and time limits. In an isolated conversation signed-in Astra chose the preparation routine for a request to present both arms, the right-side transfer routine for an empty can requested in the orange bucket, and a six-second, half-meter roam. The native substitutes recorded its choices without moving hardware. The signed-in model advertised text and image inputs; a separate audio attachment probe returned no recognized test word.
+On November 30 the previous signed development build passed isolated tests for operator-selected pan paths, clipping to the live envelope, calibrated framing, camera-room attention, cancellation and time limits. In an isolated conversation signed-in Astra chose the preparation routine for a request to present both arms, the right-side transfer routine for an empty can requested in the orange bucket, and a six-second, half-meter roam. The native substitutes recorded its choices without moving hardware. The signed-in model advertised text and image inputs; a separate audio attachment probe returned no recognized test word.
 
 The November 30 wake-and-pan development build was installed and restarted on the robot Mac. Its code signature verified and the installed library and bundled steering profile matched the validated build. With the robot idle in the workshop, a loudspeaker played “Hey Rob,” then a separate question about the previous discussion. The installed app’s microphone received the follow-up without a second wake phrase. Astra answered about the earlier camera conversation. Human speech over motor noise, physical head motion and person tracking still need observation.
 
@@ -162,4 +196,4 @@ In a separate two-turn test with a real signed-in Astra session and simulated ro
 
 ## Screenshot provenance
 
-Guide edition 6 · November 30, 2026. The illustrations render Cerebro’s AppKit controls with synthetic commands, replies and timestamps. The greeting, attention, card and commanded-pan examples use the Main AI transcript rows. The greeting, attention and card replies come from a separate signed-in Astra test with simulated controllers and a generated image. The setup, voice status, review and typed examples use the Settings and Copilot panels. No robot hardware, camera capture or external model was used to produce them.
+Guide edition 7 · November 30, 2026. The illustrations render Cerebro’s AppKit controls with synthetic commands, replies and timestamps. The greeting, attention, card and commanded-pan examples use the Main AI transcript rows. The greeting, attention and card replies come from a separate signed-in Astra test with simulated controllers and a generated image. The four camera power illustrations use Cerebro’s Voice commands label with simulated native outcomes. Other examples use the Settings and Copilot panels. Rendering the illustrations used no robot hardware, camera capture or model connection.

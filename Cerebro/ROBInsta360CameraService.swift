@@ -52,8 +52,13 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
     private let queue = DispatchQueue(label: "com.orbitusrobotics.cerebro.insta360-service")
     private let session: URLSession
     private var desiredRunning = false
+    private var resumeAfterStandby = false
     private var generation: UInt64 = 0
     private var fingerprint: String?
+    private var ownedCameraHost: String?
+    private var pendingPreviewStop: (host: String, token: String)?
+    private let outstandingPreviewChanges = DispatchGroup()
+    private var retiringDecoders: [Process] = []
     private var heartbeatTimer: DispatchSourceTimer?
     private var retryWorkItem: DispatchWorkItem?
     private var retryAttempt = 0
@@ -126,7 +131,7 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
         }
     }
 
-    private override init() {
+    private override convenience init() {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 12
         // Starting the on-camera stitcher can take well over ten seconds.
@@ -134,7 +139,11 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
         // resource deadline.
         configuration.timeoutIntervalForResource = 45
         configuration.waitsForConnectivity = false
-        session = URLSession(configuration: configuration)
+        self.init(session: URLSession(configuration: configuration))
+    }
+
+    @nonobjc init(session: URLSession) {
+        self.session = session
         super.init()
         observedPreviewConfigurationIdentity = requestedPreviewConfigurationIdentity
         let requestedCalibrationIdentity = calibrationProjectionIdentity(
@@ -221,6 +230,7 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
 
     public func start() {
         queue.async {
+            if ROBCameraPower.isStandby { self.resumeAfterStandby = true; return }
             guard !self.desiredRunning else { return }
             self.desiredRunning = true
             self.generation &+= 1
@@ -231,7 +241,7 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
 
     public func recoverAfterWake() {
         queue.async {
-            guard self.desiredRunning else { return }
+            guard !ROBCameraPower.isStandby, self.desiredRunning else { return }
             self.generation &+= 1
             self.cancelRuntime()
             self.retryAttempt = 0
@@ -241,6 +251,7 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
 
     public func restart() {
         queue.async {
+            if ROBCameraPower.isStandby { self.resumeAfterStandby = true; return }
             self.desiredRunning = true
             if self.fingerprint != nil {
                 self.reconfigurePreviewOnQueue()
@@ -460,12 +471,62 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
 
     public func stop() {
         queue.async {
+            self.resumeAfterStandby = false
             guard self.desiredRunning || self.fingerprint != nil else { return }
             self.desiredRunning = false
             self.generation &+= 1
             self.stopOwnedPreview(generation: self.generation)
             self.cancelRuntime()
             self.publish(state: "Stopped", error: nil)
+        }
+    }
+
+    func setCameraStandby(_ standby: Bool, completion: @escaping (Bool) -> Void) {
+        queue.async {
+            guard standby == ROBCameraPower.isStandby else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            if !standby {
+                if self.resumeAfterStandby {
+                    self.resumeAfterStandby = false
+                    self.start()
+                }
+                DispatchQueue.main.async { completion(true) }
+                return
+            }
+            self.resumeAfterStandby = self.resumeAfterStandby || self.desiredRunning
+            self.desiredRunning = false
+            self.generation &+= 1
+            if let token = self.fingerprint {
+                self.pendingPreviewStop = (self.ownedCameraHost ?? self.cameraHost, token)
+            }
+            self.cancelRuntime()
+            self.jpegBuffer.removeAll()
+            self.lastFrameAt = nil
+            let localStopped = self.finishRetiringDecoders()
+            DispatchQueue.main.async {
+                self.latestFrame = nil
+                self.framesPerSecond = 0
+                self.state = "Standby"
+                NotificationCenter.default.post(name: .robInsta360CameraServiceDidChange, object: self)
+            }
+            guard let pending = self.pendingPreviewStop else {
+                DispatchQueue.main.async { completion(localStopped) }
+                return
+            }
+            // A start-preview request already accepted by the camera may finish asynchronously.
+            // Send the stop after its response so a late start cannot undo standby.
+            self.outstandingPreviewChanges.notify(queue: self.queue) {
+                self.requestPreviewStop(host: pending.host, token: pending.token) { acknowledged in
+                    self.queue.async {
+                        if acknowledged && self.pendingPreviewStop?.token == pending.token {
+                            self.pendingPreviewStop = nil
+                        }
+                        DispatchQueue.main.async { completion(localStopped && acknowledged) }
+                    }
+                }
+            }
         }
     }
 
@@ -515,7 +576,8 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
     }
 
     private func connect(generation: UInt64) {
-        guard desiredRunning, generation == self.generation else { return }
+        guard !ROBCameraPower.isStandby, desiredRunning, generation == self.generation else { return }
+        let requestedHost = cameraHost
         publish(state: "Connecting to \(cameraHost)…", error: nil)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -537,6 +599,8 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
                 return
             }
             self.fingerprint = fingerprint
+            self.ownedCameraHost = requestedHost
+            self.pendingPreviewStop = nil
             // Ownership expires after ten seconds without state polling. Start
             // the heartbeat before asking the camera to initialize its slower
             // stitching/preview pipeline.
@@ -613,14 +677,17 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
 
     private func executeCommand(_ json: [String: Any], fingerprint: String, generation: UInt64,
                                 completion: @escaping ([String: Any]) -> Void) {
-        guard let url = URL(string: "http://\(cameraHost):20000/osc/commands/execute") else { return }
+        guard !ROBCameraPower.isStandby, let url = URL(string: "http://\(cameraHost):20000/osc/commands/execute") else { return }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(fingerprint, forHTTPHeaderField: "Fingerprint")
         request.httpBody = try? JSONSerialization.data(withJSONObject: json)
+        let changesPreview = !fingerprint.isEmpty
+        if changesPreview { outstandingPreviewChanges.enter() }
         session.dataTask(with: request) { data, response, error in
             self.queue.async {
+                defer { if changesPreview { self.outstandingPreviewChanges.leave() } }
                 guard self.desiredRunning, generation == self.generation else { return }
                 if error == nil, response is HTTPURLResponse {
                     self.clearLocalNetworkPermissionDenial()
@@ -657,7 +724,7 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
     }
 
     private func pollState(generation: UInt64) {
-        guard desiredRunning, generation == self.generation, let fingerprint, !heartbeatInFlight else { return }
+        guard !ROBCameraPower.isStandby, desiredRunning, generation == self.generation, let fingerprint, !heartbeatInFlight else { return }
         heartbeatInFlight = true
         guard let url = URL(string: "http://\(cameraHost):20000/osc/state") else { return }
         var request = URLRequest(url: url)
@@ -682,6 +749,7 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
     }
 
     private func startDecoder(url: String, generation: UInt64) {
+        guard !ROBCameraPower.isStandby else { return }
         stopDecoder()
         activeDecoderURL = url
         guard diagnosticsPreviewVisible || analysisNeedsFrames else {
@@ -744,7 +812,7 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
     }
 
     private func consumeVideo(_ data: Data, generation: UInt64) {
-        guard desiredRunning, generation == self.generation else { return }
+        guard !ROBCameraPower.isStandby, desiredRunning, generation == self.generation else { return }
         decodedBytes &+= UInt64(data.count)
         jpegBuffer.append(data)
         let soi = Data([0xff, 0xd8]), eoi = Data([0xff, 0xd9])
@@ -819,7 +887,7 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
                     || self.localAnalysisNeedsFrames
                 guard let frame else { return }
                 DispatchQueue.main.async {
-                    guard deliverToLocalConsumers,
+                    guard !ROBCameraPower.isStandby, deliverToLocalConsumers,
                           let image = NSImage(data: frame.jpegData) else {
                         self.queue.async {
                             if self.pendingDisplayFrame != nil { self.scheduleLatestFrameDelivery() }
@@ -949,13 +1017,22 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
 
     private func stopOwnedPreview(generation: UInt64) {
         guard let fingerprint else { return }
-        guard let url = URL(string: "http://\(cameraHost):20000/osc/commands/execute") else { return }
+        requestPreviewStop(host: ownedCameraHost ?? cameraHost, token: fingerprint) { _ in }
+    }
+
+    private func requestPreviewStop(host: String, token: String, completion: @escaping (Bool) -> Void) {
+        guard let url = URL(string: "http://\(host):20000/osc/commands/execute") else { completion(false); return }
         var request = URLRequest(url: url)
+        request.timeoutInterval = 4
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(fingerprint, forHTTPHeaderField: "Fingerprint")
+        request.setValue(token, forHTTPHeaderField: "Fingerprint")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["name": "camera._stopPreview"])
-        session.dataTask(with: request).resume()
+        session.dataTask(with: request) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let receipt = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            completion(error == nil && (200..<300).contains(status) && receipt?["state"] as? String == "done")
+        }.resume()
     }
 
     private func cancelRuntime() {
@@ -964,6 +1041,7 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
         heartbeatTimer?.cancel()
         heartbeatTimer = nil
         fingerprint = nil
+        ownedCameraHost = nil
         heartbeatFailures = 0
         heartbeatInFlight = false
         stopDecoder()
@@ -978,8 +1056,28 @@ struct ROBInsta360ServiceStatusSnapshot: Sendable {
         let task = decoder
         decoder = nil
         pendingDisplayFrame = nil
-        if task?.isRunning == true { task?.terminate() }
+        retiringDecoders.removeAll { !$0.isRunning }
+        if let task, task.isRunning {
+            task.terminate()
+            retiringDecoders.append(task)
+        }
         ROBDynamicDetectorRegistry.shared.invalidatePendingResults(for: .insta360)
+    }
+
+    // Runs on the serial service queue. Only children launched by this service are tracked.
+    private func finishRetiringDecoders() -> Bool {
+        func waitForExit(until deadline: TimeInterval) {
+            while retiringDecoders.contains(where: { $0.isRunning }), ProcessInfo.processInfo.systemUptime < deadline {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+        }
+        waitForExit(until: ProcessInfo.processInfo.systemUptime + 1)
+        for child in retiringDecoders where child.isRunning && child.processIdentifier > 0 {
+            _ = Darwin.kill(child.processIdentifier, SIGKILL)
+        }
+        waitForExit(until: ProcessInfo.processInfo.systemUptime + 0.5)
+        retiringDecoders.removeAll { !$0.isRunning }
+        return retiringDecoders.isEmpty
     }
 
     private func publish(state: String, error: String?) {

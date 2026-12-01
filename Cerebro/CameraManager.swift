@@ -396,6 +396,9 @@ struct CameraDeviceOption: Equatable, Sendable {
 }
 
 final class CameraManager: NSObject, CameraManagerProtocol {
+    // Managers and their view-owner demand callbacks are registered on the main thread.
+    static let instances = NSHashTable<CameraManager>.weakObjects()
+    var reconcileAfterPowerChange: (() -> Void)?
     private static let depthCameraSocketDefaultsKey = "ROBDepthCameraSocketPath"
     private static let depthCameraReadyNotification = Notification.Name("ROBDepthCameraServiceReady")
     private static let legacyLuxonisUVCDefaultsKey = "ROBAllowLuxonisUVCFallback"
@@ -473,6 +476,7 @@ final class CameraManager: NSObject, CameraManagerProtocol {
             position: .unspecified
         )
         super.init()
+        Self.instances.add(self)
 
         installDeviceObservers()
         installDepthCameraClient()
@@ -503,9 +507,10 @@ final class CameraManager: NSObject, CameraManagerProtocol {
     func startSession() throws {
         sessionQueue.async { [weak self] in
             guard let self else { return }
-            guard !self.wantsRunning else { return }
+            guard !self.wantsRunning, !ROBCameraPower.isStandby else { return }
             self.wantsRunning = true
             self.advanceDeliveryGeneration()
+            if self.videoSession == nil { self.configureAVFoundationFallbackOnSessionQueue() }
             if self.usesLegacyLuxonisUVCMode {
                 self.expectedDepthRunGeneration = nil
                 self.depthClient?.stop()
@@ -532,6 +537,30 @@ final class CameraManager: NSObject, CameraManagerProtocol {
             self.stopFallbackCaptureAndDrainCallbacks()
             self.activeSource = nil
             self.report(.stopped, detail: nil)
+        }
+    }
+
+    func stopForStandby(completion: @escaping (Bool) -> Void) {
+        sessionQueue.async {
+            self.wantsRunning = false
+            self.expectedDepthRunGeneration = nil
+            self.advanceDeliveryGeneration()
+            self.videoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+            self.stopFallbackCaptureAndDrainCallbacks()
+            let fallbackStopped = self.videoSession?.isRunning != true
+            self.previewLayer.session = nil
+            self.videoSession = nil
+            self.videoDataOutput = nil
+            self.activeSource = nil
+            self.removePreviewLayers(previewGeneration: self.currentPreviewVisibility().generation, forStandby: true)
+            self.report(.stopped, detail: "Camera standby")
+            guard let client = self.depthClient else {
+                DispatchQueue.main.async { completion(fallbackStopped) }
+                return
+            }
+            client.stop { childStopped in
+                DispatchQueue.main.async { completion(fallbackStopped && childStopped) }
+            }
         }
     }
 
@@ -958,6 +987,7 @@ final class CameraManager: NSObject, CameraManagerProtocol {
     }
 
     private func deliverLatest(_ frameSet: CameraFrameSet, generation: UInt64) {
+        guard !ROBCameraPower.isStandby else { return }
         deliveryLock.lock()
         guard generation == acceptedDeliveryGeneration else {
             deliveryLock.unlock()
@@ -1042,6 +1072,7 @@ final class CameraManager: NSObject, CameraManagerProtocol {
     }
 
     private func configureAVFoundationFallbackOnSessionQueue() {
+        guard !ROBCameraPower.isStandby else { return }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             break
@@ -1203,7 +1234,7 @@ final class CameraManager: NSObject, CameraManagerProtocol {
     }
 
     private func startFallbackIfAvailable(detail: String? = nil) {
-        guard wantsRunning, activeSource != .depthAIService, let session = videoSession else { return }
+        guard !ROBCameraPower.isStandby, wantsRunning, activeSource != .depthAIService, let session = videoSession else { return }
         if activeSource != .avFoundationRGB {
             advanceDeliveryGeneration()
             installAVFoundationPreviewLayer(generation: currentDeliveryGeneration())
@@ -1297,10 +1328,10 @@ final class CameraManager: NSObject, CameraManagerProtocol {
         CATransaction.commit()
     }
 
-    private func removePreviewLayers(previewGeneration: UInt64) {
+    private func removePreviewLayers(previewGeneration: UInt64, forStandby: Bool = false) {
         DispatchQueue.main.async { [weak self] in
             guard let self,
-                  self.previewVisibilityIsCurrent(previewGeneration, visible: false) else {
+                  forStandby ? ROBCameraPower.isStandby : self.previewVisibilityIsCurrent(previewGeneration, visible: false) else {
                 return
             }
             self.previewLayer.removeFromSuperlayer()
@@ -1438,8 +1469,8 @@ private final class DepthCameraServiceClient {
     }
     
     private func launchPythonProcess() {
-        guard let socketPath = socketPath, !socketPath.isEmpty else { return }
-        stopPythonProcess()
+        guard !ROBCameraPower.isStandby, let socketPath = socketPath, !socketPath.isEmpty,
+              stopPythonProcess() else { return }
 
         guard let scriptPath = Bundle.main.path(forResource: "Webcam_color", ofType: "py") else {
             print("Webcam_color.py missing")
@@ -1496,10 +1527,9 @@ private final class DepthCameraServiceClient {
         }
     }
 
-    private func stopPythonProcess() {
+    @discardableResult private func stopPythonProcess() -> Bool {
         cancelPythonRelaunch()
-        guard let process = pythonProcess else { return }
-        pythonProcess = nil
+        guard let process = pythonProcess else { return true }
         process.terminationHandler = nil
 
         if process.isRunning {
@@ -1519,6 +1549,9 @@ private final class DepthCameraServiceClient {
                 timeout: Self.pythonForcedShutdownSeconds
             )
         }
+        guard !process.isRunning else { return false }
+        pythonProcess = nil
+        return true
     }
 
     private func waitForPythonProcessExit(_ process: Process, timeout: TimeInterval) {
@@ -1596,9 +1629,9 @@ private final class DepthCameraServiceClient {
         return generation
     }
 
-    func stop() {
+    func stop(completion: ((Bool) -> Void)? = nil) {
         lifecycleLock.lock()
-        guard requestedShouldRun else {
+        guard requestedShouldRun || completion != nil else {
             lifecycleLock.unlock()
             return
         }
@@ -1612,11 +1645,13 @@ private final class DepthCameraServiceClient {
             self.reconnectWorkItem?.cancel()
             self.reconnectWorkItem = nil
             self.cancelConnection()
+            var childStopped = true
             if self.shouldLaunchPython {
                 self.pythonRelaunchAttempt = 0
-                self.stopPythonProcess()
+                childStopped = self.stopPythonProcess()
             }
             self.onStateChange?(.stopped, nil, generation)
+            completion?(childStopped)
         }
     }
 
@@ -1637,7 +1672,7 @@ private final class DepthCameraServiceClient {
     }
 
     private func connectIfPossible() {
-        guard shouldRun, connection == nil else { return }
+        guard !ROBCameraPower.isStandby, shouldRun, connection == nil else { return }
         guard let socketPath, !socketPath.isEmpty else {
             scheduleReconnect(detail: "Depth camera service has not published its socket yet.")
             return

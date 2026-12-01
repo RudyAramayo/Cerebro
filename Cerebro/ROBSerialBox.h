@@ -326,6 +326,8 @@ typedef NS_ENUM(NSInteger, ROBNeckCommandDisposition) {
 - (BOOL)applyAnimationMaestroValues:(NSDictionary<NSString *, NSNumber *> *)values;
 - (BOOL)applyAnimationLACTPercent:(double)percent;
 - (void)endAnimationOutputs;
+/// Last outgoing base motor packet may demand nonzero tread, flipper or linear actuator output.
+@property (atomic, readonly) BOOL baseOutputMayBeMoving;
 - (void)stopBaseMotionAndDropHeartbeat;
 
 - (IBAction)controllerPassthrough:(CGPoint)touchPadPointL

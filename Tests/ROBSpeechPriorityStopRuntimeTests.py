@@ -21,14 +21,17 @@ def declaration(source, marker):
 
 
 matcher = "\n".join(declaration(speech, token) for token in (
-    "NSUInteger ROBLocalWakePrefixLength(", "BOOL ROBLocalConversationEndPhrase(", "BOOL ROBLocalSpeechContainsPriorityStop("))
+    "NSUInteger ROBLocalWakePrefixLength(", "NSString *ROBLocalPowerCommand(", "BOOL ROBLocalConversationEndPhrase(", "BOOL ROBLocalSpeechContainsPriorityStop("))
 speech_methods = "\n".join(declaration(speech, marker) for marker in [
+    "- (BOOL)consumeLocalPowerCommand:(NSString *)command\n{",
     "- (BOOL)consumeLocalPriorityStop:(NSString *)transcription generation:(NSUInteger)generation\n{",
     "- (void)processLocalRecognitionTranscript:(NSString *)transcription isFinal:(BOOL)isFinal generation:(NSUInteger)generation\n{",
     "- (void)processCapturedMicrophoneBuffer:(AVAudioPCMBuffer *)buffer\n{",
 ])
 stop_method = declaration(main, "- (void)didRecognizeLocalPriorityStop:(NSString *)transcript\n{")
-operator_stop_method = declaration(main, "- (void)performOperatorPriorityStopWithReason:(NSString *)reason\n{")
+operator_stop_method = "\n".join(declaration(main, marker) for marker in (
+    "- (void)performOperatorPriorityStopWithReason:(NSString *)reason acknowledge:(BOOL)acknowledge\n{",
+    "- (void)performOperatorPriorityStopWithReason:(NSString *)reason\n{"))
 controller_stop_method = declaration(main, "- (void)controllerOperatorPriorityStopRequested:(NSNotification *)notification\n{")
 accept_method = declaration(main, "- (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)transcript\n{")
 finalize_method = declaration(main, "- (BOOL)shouldFinalizeLocalMicrophoneAuthorization:(NSString *)transcript\n{")
@@ -47,10 +50,12 @@ fixture = r'''
 __MATCHER__
 @interface AVAudioPCMBuffer:NSObject @end
 @implementation AVAudioPCMBuffer @end
+@class ROBSpeechBox;
 @protocol ROBSpeechDelegate <NSObject>
 - (void)inputText:(NSString *)text;
 @optional
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
+- (void)speechBox:(ROBSpeechBox *)source didRecognizeLocalPowerCommand:(NSString *)command;
 - (void)didRecognizeLocalConversationEnd;
 - (void)didRecognizeLocalPriorityStop:(NSString *)text;
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text;
@@ -67,6 +72,8 @@ __MATCHER__
 - (void)endAudio{self.ended+=1;}
 @end
 @interface ROBSpeechBox:NSObject
+@property NSString *pendingLocalPowerCommand;
+- (BOOL)consumeLocalPowerCommand:(NSString *)command;
 - (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^)(BOOL))done;
 @property id<ROBSpeechDelegate> delegate;
 @property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,localPriorityStopConsumed,recognitionContainsSpeechOutput,assistantStatusInputSuppressed,copilotSpeechStopOnly,nativeCameraFilmingCue;
@@ -226,7 +233,14 @@ __SPEECH_METHODS__
 + (BOOL)isCancelPhrase:(NSString *)text { return NO; }
 - (NSString *)decisionFor:(NSString *)text { return @"closed"; }
 @end
+@interface ROBCameraPower:NSObject
++ (void)cancelPendingSleep;
+@end
+@implementation ROBCameraPower
++ (void)cancelPendingSleep {}
+@end
 @interface Main:NSObject<ROBSpeechDelegate>
+@property NSUInteger powerRequests; @property NSString *lastPower;
 @property NSTimeInterval copilotVoiceAttentionUntil;
 @property NSUUID *copilotSpokenTurn,*copilotReviewToken,*copilotVoiceInteractionID,*copilotMayStartAttentionAfterReply;
 @property NSUInteger conversationEnds,cameraCancellations;
@@ -245,6 +259,10 @@ __SPEECH_METHODS__
 - (void)installStopObserver;
 @end
 @implementation Main
+- (void)speechBox:(ROBSpeechBox *)source didRecognizeLocalPowerCommand:(NSString *)command {
+    if (source != self.speechBox || ![source consumeLocalPowerCommand:command]) return;
+    self.powerRequests++; self.lastPower=command;
+}
 __OPERATOR_STOP_METHOD__
 __STOP_METHOD__
 __CONTROLLER_STOP_METHOD__
@@ -270,7 +288,7 @@ int main(void){@autoreleasepool{
  CHECK(ROBLocalWakePrefixLength(@"Hey, Rob! What is the status?") == @"Hey, Rob! ".length,@"Punctuated direct wake");
  CHECK(ROBLocalWakePrefixLength(@"I heard Rob earlier") == NSNotFound && ROBLocalWakePrefixLength(@"Hey Robin") == NSNotFound,@"Do not wake on a mention or a longer name");
  CHECK(ROBLocalConversationEndPhrase(@"R.O.B., end this conversation!") && !ROBLocalConversationEndPhrase(@"Do not end conversation") && !ROBLocalConversationEndPhrase(@"Stop listening and move"),@"End conversation must be explicit and exact");
- for (NSString *directive in @[@"Rob go to sleep", @"No go to sleep", @"Please go to sleep.",
+ for (NSString *directive in @[@"No go to sleep", @"Please go to sleep.",
          @"Hey Rob, would you please go to sleep?", @"Go to sleep now, please!"]) {
      CHECK(ROBLocalConversationEndPhrase(directive),@"Explicit sleep request missing");
  }
@@ -295,23 +313,37 @@ int main(void){@autoreleasepool{
  box.recognitionGeneration=9; owner.copilotVoiceAttentionUntil=DBL_MAX;
  [box processLocalRecognitionTranscript:@"Hey Rob, stop listening" isFinal:NO generation:9];
  CHECK(owner.conversationEnds==1 && !owner.copilotVoiceAttentionUntil && [ROBAmberGestureExecutor shared].globalHolds==0,@"Complete privacy request should close conversation without motion or hold");
- box.speechRequest=[Request new];box.recognitionGeneration=91;owner.copilotVoiceAttentionUntil=DBL_MAX;
- [box processLocalRecognitionTranscript:@"Rob go to sleep" isFinal:NO generation:91];
- CHECK(owner.conversationEnds==1 && owner.copilotVoiceAttentionUntil==DBL_MAX,@"Partial sleep phrase closed before recognition finalized");
- [box processLocalRecognitionTranscript:@"Rob go to sleep" isFinal:YES generation:91];
- CHECK(owner.conversationEnds==2 && !owner.copilotVoiceAttentionUntil && !owner.ordinaryInputs &&
-       !owner.approvals && ![ROBAmberGestureExecutor shared].globalHolds,@"Addressed sleep did not close locally");
+ for (NSString *bad in @[@"Rob, cameras off?", @"Rob, please go to sleep", @"Rob, turn the cameras off",
+     @"‘Rob, cameras off’", @"Rob ‘go to sleep’", @"Say Rob cameras on", @"Rob cameras on and then come here",
+     @"cameras off", @"go to sleep", @"Robby cameras off", @"Robot, go to sleep", @"Rob go to sleep now",
+     @"I heard Rob go to sleep", @"Rob, don't go to sleep", @"Rob Rob cameras off"]) {
+     CHECK(!ROBLocalPowerCommand(bad),@"Quotation, question, variant, narration or unaddressed text acquired power");
+ }
+ for (NSArray *parts in @[@[@"Rob, cameras off.",@"cameras_off"],@[@"HEY ROB CAMERAS ON!",@"cameras_on"],@[@"Rob, go to sleep",@"sleep"],
+       @[@"Hey Rob, go to sleep!",@"sleep"]]) {
+     NSUInteger n=owner.powerRequests; NSUInteger g=++box.recognitionGeneration;
+     box.speechRequest=[Request new]; owner.copilotVoiceAttentionUntil=DBL_MAX;
+     [box processLocalRecognitionTranscript:parts[0] isFinal:NO generation:g];
+     CHECK(owner.powerRequests==n && owner.conversationEnds==1,@"Partial gained power or closed conversation");
+     [box processLocalRecognitionTranscript:parts[0] isFinal:YES generation:g-1];
+     CHECK(owner.powerRequests==n,@"Old generation gained power");
+     [box processLocalRecognitionTranscript:parts[0] isFinal:YES generation:g];
+     [box processLocalRecognitionTranscript:parts[0] isFinal:YES generation:g];
+     [owner speechBox:box didRecognizeLocalPowerCommand:parts[1]];
+     CHECK(owner.powerRequests==n+1 && [owner.lastPower isEqual:parts[1]] && !box.pendingLocalPowerCommand &&
+           !owner.ordinaryInputs && !owner.approvals,@"Clean final did not route once locally");
+ }
  box.speechRequest=[Request new];box.recognitionGeneration=92;owner.copilotVoiceAttentionUntil=DBL_MAX;
  [box processLocalRecognitionTranscript:@"No go to sleep" isFinal:YES generation:92];
- CHECK(owner.conversationEnds==3 && !owner.copilotVoiceAttentionUntil && !owner.ordinaryInputs &&
-       !owner.approvals && ![ROBAmberGestureExecutor shared].globalHolds,@"Name-free sleep correction did not close locally");
+ CHECK(owner.conversationEnds==2 && !owner.copilotVoiceAttentionUntil && owner.powerRequests==4,@"Name-free sleep remains dialogue only");
  box.speechRequest=[Request new];box.recognitionGeneration=93;owner.copilotVoiceAttentionUntil=DBL_MAX;
  box.isSpeaking=YES;box.copilotSpeechStopOnly=YES;box.assistantStatusInputSuppressed=YES;box.recognitionContainsSpeechOutput=YES;
  [box processLocalRecognitionTranscript:@"Rob go to sleep" isFinal:YES generation:93];
- CHECK(owner.conversationEnds==3 && owner.copilotVoiceAttentionUntil==DBL_MAX,@"Ordinary speaker echo cannot close the conversation");
  box.nativeCameraFilmingCue=YES;
- [box processLocalRecognitionTranscript:@"Rob go to sleep" isFinal:YES generation:93];
- CHECK(owner.conversationEnds==4 && !owner.copilotVoiceAttentionUntil && !owner.approvals && !owner.ordinaryInputs,@"Sleep while native camera cue plays must close without approval or forwarding");
+ [box processLocalRecognitionTranscript:@"Rob cameras on" isFinal:YES generation:93];
+ CHECK(owner.powerRequests==4 && owner.conversationEnds==2,@"Robot TTS or native cue echo entered a power lane");
+ [box processLocalRecognitionTranscript:@"Go to sleep" isFinal:YES generation:93];
+ CHECK(owner.conversationEnds==3 && !owner.copilotVoiceAttentionUntil && !owner.approvals && !owner.ordinaryInputs,@"Privacy-only close during camera cue did not remain local");
  box.isSpeaking=NO;box.copilotSpeechStopOnly=NO;box.assistantStatusInputSuppressed=NO;box.recognitionContainsSpeechOutput=NO;box.nativeCameraFilmingCue=NO;
  box.speechRequest=[Request new];box.recognitionGeneration=10;owner.copilotVoiceAttentionUntil=DBL_MAX;
  AVAudioPCMBuffer *mic=[AVAudioPCMBuffer new];

@@ -437,6 +437,7 @@ static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopme
 
 - (void)workspaceWillSleep:(NSNotification *)notification
 {
+    [ROBCameraPower cancelPendingSleep];
     // Invalidate pending grants and request hold before closing the transport.
     // Wake establishes a new session; it cannot resume an old approved motion.
     [[ROBArmRoutineCoordinator shared] cancelWithReason:@"Cerebro is going to sleep"];
@@ -626,7 +627,22 @@ static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopme
     }];
 }
 
+- (void)applyLegacyCameraStandby:(BOOL)standby
+{
+    if (standby) {
+        [self.utcWebCamCheckTimer invalidate];
+        self.utcWebCamCheckTimer = nil;
+        self.pythonRuntimeGeneration += 1;
+        self.utcWebCamPreflightRunning = NO;
+        self.utcWebCamIsOnline = NO;
+        [self stopUTCWebCamTask];
+    } else {
+        [self utcWebCamCheck];
+    }
+}
+
 - (void) utcWebCamCheck {
+    if (ROBCameraPower.isStandby || self.utcWebCamCheckTimer.valid) return;
     [self checkIfUTCWebcamIsOnline];
     self.utcWebCamCheckTimer = [NSTimer scheduledTimerWithTimeInterval:20 repeats:YES block:^(NSTimer * _Nonnull timer) {
         [self checkIfUTCWebcamIsOnline];
@@ -634,6 +650,7 @@ static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopme
 }
 
 - (void) checkIfUTCWebcamIsOnline {
+    if (ROBCameraPower.isStandby) return;
     if ([[NSUserDefaults standardUserDefaults] boolForKey:ROBLegacyLuxonisUVCDefaultsKey]) {
         if (self.utcWebCamTask.isRunning) {
             [self stopUTCWebCamTask];
@@ -649,7 +666,7 @@ static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopme
     self.utcWebCamPreflightRunning = YES;
     NSUInteger generation = self.pythonRuntimeGeneration;
     [[ROBPythonRuntime sharedRuntime] validateEnvironmentWithCompletion:^(BOOL success, NSString *output, NSError *error) {
-        if (generation != self.pythonRuntimeGeneration) {
+        if (ROBCameraPower.isStandby || generation != self.pythonRuntimeGeneration) {
             return;
         }
         self.utcWebCamPreflightRunning = NO;

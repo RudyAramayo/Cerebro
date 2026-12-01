@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 
+enum ROBCameraPower { static var isStandby = false }
 enum CameraRole {case face,belly}
 enum CameraSource:String {case depthAIService}
 struct CameraInertialObservation:Codable {let stationary:Bool}
@@ -50,6 +51,18 @@ struct CameraFrameSet {let source=CameraSource.depthAIService;let sequence:UInt6
   let pano=try get("panorama").get()
   precondition(pano["timestamp_kind"]as?String=="decoder_receipt_not_sensor_exposure" && pano["depth_available"]as?Bool==false)
   if case .success=get("panorama",rgb:false) {fatalError("Panorama invented depth")}
+  ROBCameraPower.isStandby = true
+  store.discardFrames()
+  offer(4, Date().timeIntervalSince1970 * 1000)
+  store.offerPanorama(jpeg:jpeg, receivedAt:Date(), sequence:9, generation:3)
+  if case .success=get("front") {fatalError("Standby exposed front pixels")}
+  if case .success=get("panorama") {fatalError("Standby exposed panorama pixels")}
+  ROBCameraPower.isStandby = false
+  if case .success=get("front") {fatalError("Standby retained a delayed camera frame")}
+  if case .success=get("panorama") {fatalError("Standby retained a delayed panorama frame")}
+  offer(5, Date().timeIntervalSince1970 * 1000)
+  let resumed = try get("front").get()
+  precondition(resumed["sequence"] as? UInt64 == 5)
   print("PASS actual snapshot encoder: latest frame, JPEG geometry, independent depth-only copy, original timestamps, stale rejection, panorama provenance; no camera/device IO")
  }
 }

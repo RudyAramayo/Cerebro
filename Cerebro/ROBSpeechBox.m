@@ -45,9 +45,27 @@ NSUInteger ROBLocalWakePrefixLength(NSString *transcript)
     return match.location == NSNotFound ? NSNotFound : NSMaxRange(match);
 }
 
+NSString *ROBLocalPowerCommand(NSString *transcript)
+{
+    if (!transcript.length || transcript.length > 80) return nil;
+    static NSRegularExpression *grammar;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Do not strip quotations, questions, narration or other words before matching.
+        grammar = [NSRegularExpression regularExpressionWithPattern:
+            @"\\A\\h*(?:hey\\h+)?rob(?:\\h*,\\h*|\\h+)(?:(go\\h+to\\h+sleep)|cameras\\h+(off|on))\\h*[.!]?\\h*\\z"
+            options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+    NSTextCheckingResult *match = [grammar firstMatchInString:transcript options:0 range:NSMakeRange(0, transcript.length)];
+    if (!match) return nil;
+    if ([match rangeAtIndex:1].location != NSNotFound) return @"sleep";
+    NSString *state = [transcript substringWithRange:[match rangeAtIndex:2]].lowercaseString;
+    return [state isEqual:@"off"] ? @"cameras_off" : @"cameras_on";
+}
+
 BOOL ROBLocalConversationEndPhrase(NSString *transcript)
 {
-    if (!transcript.length) { return NO; }
+    if (!transcript.length || ROBLocalPowerCommand(transcript)) { return NO; }
     NSUInteger prefix = ROBLocalWakePrefixLength(transcript);
     NSString *body = prefix == NSNotFound ? transcript : [transcript substringFromIndex:prefix];
     NSArray *words = [[body.lowercaseString componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet]
@@ -182,6 +200,7 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 @property (nonatomic, assign) BOOL copilotSpeechFinished;
 @property (nonatomic, assign) BOOL fixedListeningAcknowledgement;
 @property (nonatomic, assign) BOOL nativeCameraFilmingCue;
+@property (nonatomic, copy) NSString *pendingLocalPowerCommand;
 @property (nonatomic, assign) NSUInteger deliveredLocalFinalGeneration;
 @property (nonatomic, assign) NSUInteger assistantStatusGeneration;
 @property (nonatomic, assign) BOOL assistantStatusResumeRecognition;
@@ -806,7 +825,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     }
     self.speechRequest = [SFSpeechAudioBufferRecognitionRequest new];
     self.speechRequest.shouldReportPartialResults = YES;
-    self.speechRequest.contextualStrings = @[@"Hey Rob", @"Rob", @"Hey Robbie", @"stop listening"];
+    self.speechRequest.contextualStrings = @[@"Hey Rob", @"Rob", @"Hey Robbie", @"stop listening", @"Rob, cameras off", @"Rob, cameras on", @"Rob, go to sleep"];
     self.speechRequest.requiresOnDeviceRecognition = YES;
 
     __weak typeof(self) weakSelf = self;
@@ -819,7 +838,8 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
             BOOL isFinal = result.isFinal;
             NSString *transcription = result.bestTranscription.formattedString;
-            [self processLocalRecognitionTranscript:transcription isFinal:isFinal generation:generation];
+            if (!(error && isFinal && ROBLocalPowerCommand(transcription)))
+                [self processLocalRecognitionTranscript:transcription isFinal:isFinal generation:generation];
 
             if (error || isFinal) {
                 if (generation != self.recognitionGeneration) { return; }
@@ -876,11 +896,36 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     return YES;
 }
 
+- (BOOL)consumeLocalPowerCommand:(NSString *)command
+{
+    if (!NSThread.isMainThread || ![self.pendingLocalPowerCommand isEqual:command]) return NO;
+    self.pendingLocalPowerCommand = nil;
+    return YES;
+}
+
 - (void)processLocalRecognitionTranscript:(NSString *)transcription isFinal:(BOOL)isFinal generation:(NSUInteger)generation
 {
     if (self.isShuttingDown || (self.assistantStatusInputSuppressed && !self.copilotSpeechStopOnly) ||
         generation != self.recognitionGeneration) { return; }
     if (self.localPriorityStopConsumed && self.localPriorityStopRecognitionGeneration == generation) { return; }
+    NSString *power = isFinal ? ROBLocalPowerCommand(transcription) : nil;
+    if (power) {
+        // A power request is never a conversational turn, a reply to an approval,
+        // or an action during playback. Stale/duplicate finals are consumed locally.
+        if (self.speechRequest && !self.hologramRecordingOwnsMicrophone && !self.isSpeaking &&
+            !self.assistantStatusInputSuppressed && !self.recognitionContainsSpeechOutput &&
+            self.deliveredLocalFinalGeneration != generation) {
+            self.deliveredLocalFinalGeneration = generation;
+            [self.debounceSpeechInputTimer invalidate];
+            self.debounceSpeechInputTimer = nil;
+            self.currentTextInput = @"";
+            self.pendingLocalPowerCommand = power;
+            if ([self.delegate respondsToSelector:@selector(speechBox:didRecognizeLocalPowerCommand:)])
+                [self.delegate speechBox:self didRecognizeLocalPowerCommand:power];
+            self.pendingLocalPowerCommand = nil;
+        }
+        return;
+    }
     // Negative interruption bypasses speech output, wake words, finalization,
     // authorization and conversational debounce. Nothing positive uses it.
     // A complete privacy request can close the conversation. A shorter "stop" hypothesis

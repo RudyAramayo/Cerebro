@@ -41,6 +41,7 @@ struct ROBRecordingStatusSnapshot {
 
 private enum ROBRecordingError: LocalizedError {
     case alreadyRecording(String)
+    case cameraStandby
     case noCamerasSelected
     case invalidKeyframeRate
     case insufficientDiskSpace(Int64)
@@ -48,6 +49,7 @@ private enum ROBRecordingError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .alreadyRecording(let kind): return "A \(kind) recording is already active."
+        case .cameraStandby: return "Camera standby is on. Say Rob, cameras on before starting a recording."
         case .noCamerasSelected: return "Select at least one camera before recording."
         case .invalidKeyframeRate: return "Training keyframe rate must be between 0.25 and 10 frames per second."
         case .insufficientDiskSpace(let bytes):
@@ -89,8 +91,8 @@ final class ROBJSONLinesWriter {
     }
 
     func finish() {
-        try? handle.synchronize()
-        try? handle.close()
+        do { try handle.synchronize() } catch { lastError = lastError ?? error }
+        do { try handle.close() } catch { lastError = lastError ?? error }
     }
 }
 
@@ -432,7 +434,7 @@ private final class ROBTrainingSession {
         events.append(event)
     }
 
-    func finish(reason: String) {
+    @discardableResult func finish(reason: String) -> Bool {
         appendEvent(
             type: "session_ended",
             uptime: ProcessInfo.processInfo.systemUptime,
@@ -440,10 +442,11 @@ private final class ROBTrainingSession {
         )
         cameraEvents.values.forEach { $0.finish() }
         events.finish()
-        writeManifest(state: reason == "recording_failure" ? "interrupted" : "complete", endedAt: Date())
+        let completed = writeError == nil && reason != "recording_failure"
+        return writeManifest(state: completed ? "complete" : "interrupted", endedAt: Date()) && completed
     }
 
-    private func writeManifest(state: String, endedAt: Date?) {
+    @discardableResult private func writeManifest(state: String, endedAt: Date?) -> Bool {
         var manifest: [String: Any] = [
             "schema": "com.orbitusrobotics.cerebro.training-session",
             "schema_version": 1,
@@ -469,8 +472,11 @@ private final class ROBTrainingSession {
             "software": Self.softwareMetadata()
         ]
         if let endedAt { manifest["ended_at"] = Self.iso8601(endedAt) }
-        guard let data = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]) else { return }
-        try? data.write(to: rootURL.appendingPathComponent("manifest.json"), options: .atomic)
+        do {
+            let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: rootURL.appendingPathComponent("manifest.json"), options: .atomic)
+            return true
+        } catch { return false }
     }
 
     private static func softwareMetadata() -> [String: Any] {
@@ -601,10 +607,14 @@ private final class ROBVideoFileWriter {
     }
 
     func finish() -> [String: Any] {
-        input.markAsFinished()
-        let semaphore = DispatchSemaphore(value: 0)
-        writer.finishWriting { semaphore.signal() }
-        _ = semaphore.wait(timeout: .now() + 20)
+        if writer.status == .writing {
+            input.markAsFinished()
+            let semaphore = DispatchSemaphore(value: 0)
+            writer.finishWriting { semaphore.signal() }
+            if semaphore.wait(timeout: .now() + 20) == .timedOut, writer.status == .writing {
+                writer.cancelWriting()
+            }
+        }
         var result: [String: Any] = [
             "camera": cameraName,
             "file": outputURL.lastPathComponent,
@@ -637,6 +647,7 @@ private final class ROBFootageSession {
     private let startedAt = Date()
     private let context: CIContext
     private var writers: [String: ROBVideoFileWriter] = [:]
+    private var writerCreationError: String?
     private(set) var frameCount: UInt64 = 0
 
     init(rootURL: URL, configuration: ROBFootageRecordingConfiguration, context: CIContext) throws {
@@ -697,17 +708,19 @@ private final class ROBFootageSession {
             writer.append(image, sourceWidth: width, sourceHeight: height, uptime: uptime)
             frameCount &+= 1
         } catch {
-            // The coordinator publishes the directory and final writer state;
-            // a failed camera writer does not corrupt recordings from peers.
+            writerCreationError = error.localizedDescription
         }
     }
 
-    func finish() {
+    @discardableResult func finish() -> Bool {
         let recordings = writers.keys.sorted().compactMap { writers[$0]?.finish() }
-        writeManifest(state: "complete", recordings: recordings)
+        let completed = writerCreationError == nil && recordings.allSatisfy {
+            $0["writer_status"] as? Int == AVAssetWriter.Status.completed.rawValue
+        }
+        return writeManifest(state: completed ? "complete" : "interrupted", recordings: recordings) && completed
     }
 
-    private func writeManifest(state: String, recordings: [[String: Any]]) {
+    @discardableResult private func writeManifest(state: String, recordings: [[String: Any]]) -> Bool {
         var manifest: [String: Any] = [
             "schema": "com.orbitusrobotics.cerebro.camera-footage-session",
             "schema_version": 1,
@@ -725,9 +738,13 @@ private final class ROBFootageSession {
             ],
             "recordings": recordings
         ]
-        if state == "complete" { manifest["ended_at"] = ISO8601DateFormatter.robRecording.string(from: Date()) }
-        guard let data = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]) else { return }
-        try? data.write(to: rootURL.appendingPathComponent("manifest.json"), options: .atomic)
+        if let writerCreationError { manifest["error"] = writerCreationError }
+        if state != "recording" { manifest["ended_at"] = ISO8601DateFormatter.robRecording.string(from: Date()) }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: rootURL.appendingPathComponent("manifest.json"), options: .atomic)
+            return true
+        } catch { return false }
     }
 }
 
@@ -755,6 +772,7 @@ private final class ROBFootageSession {
         guard configuration.faceCameraEnabled || configuration.bellyCameraEnabled else { throw ROBRecordingError.noCamerasSelected }
         guard (0.25 ... 10).contains(configuration.keyframesPerSecond) else { throw ROBRecordingError.invalidKeyframeRate }
         try queue.sync {
+            guard !ROBCameraPower.isStandby else { throw ROBRecordingError.cameraStandby }
             guard trainingSession == nil else { throw ROBRecordingError.alreadyRecording("training") }
             let root = try makeSessionDirectory(kind: "Training")
             let session = try ROBTrainingSession(rootURL: root, configuration: configuration)
@@ -780,6 +798,7 @@ private final class ROBFootageSession {
             throw ROBRecordingError.noCamerasSelected
         }
         try queue.sync {
+            guard !ROBCameraPower.isStandby else { throw ROBRecordingError.cameraStandby }
             guard footageSession == nil else { throw ROBRecordingError.alreadyRecording("footage") }
             let root = try makeSessionDirectory(kind: "Footage")
             footageSession = try ROBFootageSession(rootURL: root, configuration: configuration, context: context)
@@ -907,6 +926,19 @@ private final class ROBFootageSession {
                 footageFrameCount: footageSession?.frameCount ?? 0,
                 lastError: lastError
             )
+        }
+    }
+
+    func finishForCameraStandby(completion: @escaping (Bool) -> Void) {
+        queue.async {
+            let trainingSaved = self.trainingSession?.finish(reason: "camera_standby") ?? true
+            let footageSaved = self.footageSession?.finish() ?? true
+            self.trainingSession = nil
+            self.footageSession = nil
+            let saved = trainingSaved && footageSaved
+            if !saved { self.lastError = "A recording could not be finalized for camera standby. Check its manifest." }
+            self.demandDidChange()
+            DispatchQueue.main.async { completion(saved) }
         }
     }
 

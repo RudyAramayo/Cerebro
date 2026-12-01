@@ -136,7 +136,7 @@ static void verifyRoomAttention(id controller, TestSpeech *speech, TestAI *ai) {
           ![ai.voiceContext[@"camera_attention"][@"pending_filming_cue"] boolValue],
           @"a follow-up reaches Astra while the earlier automatic filming notice is in flight");
     ai.delayReply = NO;
-    [controller didRecognizeLocalMicrophoneText:@"Rob go to sleep"];
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
     check(![controller valueForKey:@"copilotCameraSession"] && ![controller valueForKey:@"copilotVoiceInteractionID"],
           @"sleep ends conversational camera participation immediately");
     available = NO; ai.delayReply = YES;
