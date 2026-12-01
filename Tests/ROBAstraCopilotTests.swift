@@ -5,11 +5,17 @@ import Foundation
 final class ROBLocalObservationStore {
     static let shared = ROBLocalObservationStore()
     var snapshots = 0
+    var ageMilliseconds = 0.0
+    var afterSnapshot: (() -> Void)?
+    static let jpeg = "/9j/Zml4dHVyZf/Z"
     func snapshot(camera: String, includeDepth: Bool, maximumAge: Double,
                   completion: @escaping (Result<[String: Any], Error>) -> Void) {
         precondition(camera == "front" && !includeDepth && maximumAge == 1200)
         snapshots += 1
-        completion(.success(["captured_at_ms": Date().timeIntervalSince1970 * 1000, "jpeg_base64": "ZmFrZQ=="]))
+        completion(.success(["camera": "front", "timestamp_kind": "sensor_capture",
+                             "captured_at_ms": Date().timeIntervalSince1970 * 1000 - ageMilliseconds,
+                             "jpeg_base64": Self.jpeg]))
+        afterSnapshot?()
     }
 }
 
@@ -36,6 +42,7 @@ enum ROBAstraCopilotTests {
         let thread = UUID().uuidString
         let mode = URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent
         var turn = ""
+        var utterance = ""
         func call(_ request: Int, _ callID: String, _ tool: String, _ arguments: Object, turnID: String? = nil) {
             emit(["id": request, "method": "item/tool/call", "params": ["threadId": thread,
                  "turnId": turnID ?? turn, "callId": callID, "tool": tool, "arguments": arguments]])
@@ -62,6 +69,8 @@ enum ROBAstraCopilotTests {
                 precondition(args["ephemeral"] as? Bool == true && args["sandbox"] as? String == "read-only")
                 let config = args["config"] as! Object, servers = config["mcp_servers"] as! Object
                 precondition((servers["external"] as! Object)["enabled"] as? Bool == false)
+                let tools = args["dynamicTools"] as! [Object]
+                precondition(tools.contains { $0["name"] as? String == "front_view" })
                 reply(["thread": ["id": thread], "model": "gpt-6.2-astra", "modelProvider": "openai",
                        "sandbox": ["type": "readOnly", "networkAccess": false]])
             case "mcpServerStatus/list":
@@ -70,7 +79,23 @@ enum ROBAstraCopilotTests {
                 number += 1
                 turn = UUID().uuidString
                 let items = args["input"] as! [Object]
+                utterance = items.last!["text"] as! String
                 precondition(args["threadId"] as? String == thread)
+                if mode == "visual" {
+                    precondition(items.allSatisfy { $0["type"] as? String != "image" })
+                    let context = items.compactMap { $0["text"] as? String }.joined()
+                    precondition(!context.contains("private-fixture-uuid") && !context.contains(ROBLocalObservationStore.jpeg))
+                    reply(["turn": ["id": turn]])
+                    switch utterance {
+                    case "Say hi to Keirie.":
+                        precondition(number == 1 && context.contains("Do these colors match?"))
+                        done("Hi, Keirie!")
+                    case "Do these colors match?":
+                        call(601, "old-quote", "front_view", ["request_quote":"What am I holding?"])
+                    default: call(604, "one-attempt", "front_view", ["request_quote":utterance])
+                    }
+                    continue
+                }
                 if mode == "continuity" {
                     let current = items.last!["text"] as! String
                     let historyAttached = (items.first?["text"] as? String)?.hasPrefix("Cerebro historical conversation") == true
@@ -83,6 +108,12 @@ enum ROBAstraCopilotTests {
                     done("Previous reply from a completed turn.")
                     continue
                 }
+                if utterance == "Cancellation fixture" {
+                    precondition(number == 1 && items.count == 2 && (items.first?["text"] as? String)?.contains("Second fixture turn") == true)
+                    reply(["turn": ["id": turn]])
+                    call(504, "active", "arm_control", ["command": "left_search_workspace"])
+                    continue
+                }
                 if number == 1 {
                     precondition(items.last?["text"] as? String == "First fixture turn")
                     precondition((items.first?["text"] as? String)?.contains("uncertain_person") == true)
@@ -92,12 +123,27 @@ enum ROBAstraCopilotTests {
                 switch number {
                 case 1: call(498, "early-head", "camera_control", ["command": "orient", "pan_offsets_degrees": [-3]])
                 case 2: done("Second turn in the same thread with one synthetic frame.")
-                case 3: call(504, "active", "arm_control", ["command": "left_search_workspace"])
                 default: fatalError("Unexpected turn")
                 }
             case nil:
                 let result = packet["result"] as! Object
                 switch id {
+                case 601:
+                    precondition(result["success"] as? Bool == false)
+                    call(602, "new-quote", "front_view", ["request_quote":"these colors match"])
+                case 602:
+                    let items = result["contentItems"] as! [Object]
+                    precondition(result["success"] as? Bool == true && items.count == 2)
+                    precondition(items[0]["type"] as? String == "inputText" && items[1]["type"] as? String == "inputImage")
+                    precondition(items[1]["imageUrl"] as? String == "data:image/jpeg;base64," + ROBLocalObservationStore.jpeg)
+                    call(603, "another-frame", "front_view", ["request_quote":"these colors match"])
+                case 603:
+                    precondition(result["success"] as? Bool == false)
+                    done("I inspected one synthetic view.")
+                case 604:
+                    precondition(result["success"] as? Bool == false)
+                    precondition((result["contentItems"] as! [Object]).allSatisfy { $0["type"] as? String == "inputText" })
+                    done("I received no image.")
                 case 498:
                     precondition(result["success"] as? Bool == false)
                     call(499, "early-torso", "torso_control", ["command":"turn_relative", "degrees": 2])
@@ -126,6 +172,9 @@ enum ROBAstraCopilotTests {
     static func main() {
         if CommandLine.arguments.contains("app-server") { fixture(); return }
         precondition(ROBAstraCopilot.admits("robot_capabilities", [:]))
+        precondition(ROBAstraCopilot.admits("front_view", ["request_quote":"these colors match"]))
+        precondition(!ROBAstraCopilot.admits("front_view", ["request_quote":"   "]))
+        precondition(!ROBAstraCopilot.admits("front_view", ["request_quote":"this", "camera":"belly"]))
         precondition(ROBAstraCopilot.admits("arm_control", ["command": "right_pickup_can"]))
         precondition(ROBAstraCopilot.admits("camera_control", ["command": "status"]))
         precondition(ROBAstraCopilot.admits("camera_control", ["command": "orient", "pan_offsets_degrees": [-19.5, 8.0, 0.0]]))
@@ -196,10 +245,57 @@ enum ROBAstraCopilotTests {
         let messages = ["Remember my bench label is Tangerine"] + (1...11).map { "Question " + String($0) }
             + ["Check after rotation", "Check after restart"]
         func run(_ index: Int) {
-            if index == messages.count { app.cancel(); verifyAuthenticationAndScope(executable); return }
+            if index == messages.count { app.cancel(); verifyVisualScope(executable); return }
             if index == messages.count - 1 { app.cancel(); app = make() }
             app.send(messages[index], includeFrontCamera: false, tool: { _, _, _ in fatalError("Recall requested an action") }) { reply in
                 precondition(reply == "Previous reply from a completed turn.", reply)
+                run(index + 1)
+            }
+        }
+        run(0)
+    }
+
+    static func verifyVisualScope(_ executable: URL) {
+        let folder = history.appendingPathComponent("visual-fixture")
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let child = folder.appendingPathComponent("visual")
+        try! FileManager.default.createSymbolicLink(at: child, withDestinationURL: executable)
+        let app = ROBAstraCopilot(executable: { child }, profileURL: profile, historyDirectory: folder)
+        let store = ROBLocalObservationStore.shared
+        let baseline = store.snapshots
+        var receipts: [String] = []
+        let observer = NotificationCenter.default.addObserver(forName: Notification.Name("ROBAstraCopilotNativeReceipt"),
+                                                             object: app, queue: .main) { notice in
+            precondition(notice.userInfo?.count == 2 && notice.userInfo?["tool"] as? String == "front_view")
+            receipts.append(notice.userInfo!["status"] as! String)
+        }
+        let cases = [
+            ("Do these colors match?", true, 1, "I inspected one synthetic view."),
+            ("Say hi to Keirie.", true, 1, "Hi, Keirie!"),
+            ("What is on the table?", false, 1, "I received no image."),
+            ("Don't use the camera. What is on the table?", true, 1, "I received no image."),
+            ("Have I moved the card?", true, 2, "I received no image."),
+            ("Is my card in view?", true, 3, "I received no image.")
+        ]
+        func run(_ index: Int) {
+            if index == cases.count {
+                let checkpoint = try! ROBCopilotHistory(directory: folder).recall(account: "synthetic")!
+                precondition(!checkpoint.contains(ROBLocalObservationStore.jpeg) && !checkpoint.contains("private-fixture-uuid"))
+                precondition(receipts == ["rejected", "observed", "rejected", "rejected", "rejected", "unavailable", "rejected"])
+                NotificationCenter.default.removeObserver(observer)
+                app.cancel()
+                verifyAuthenticationAndScope(executable)
+                return
+            }
+            let (text, spoken, total, expected) = cases[index]
+            var active = spoken
+            store.ageMilliseconds = index == 4 ? 2_500 : 0
+            store.afterSnapshot = index == 5 ? { active = false } : nil
+            let context: Object = spoken ? ["source":"local_microphone", "interaction_id":"private-fixture-uuid",
+                                            "room_attention":["available":true, "observation":"one_head"]] : [:]
+            app.send(text, includeFrontCamera: index == 3, voiceContext: context, currentMicrophoneTurn: { active },
+                     tool: { _, _, _ in fatalError("Vision invoked a native motion tool") }) { reply in
+                precondition(reply == expected && store.snapshots == baseline + total, text + " " + reply)
                 run(index + 1)
             }
         }
@@ -222,7 +318,7 @@ enum ROBAstraCopilotTests {
             verify("extra-tools", expectedMessage: "additional tools") {
                 try! FileManager.default.removeItem(at: directory)
                 try! FileManager.default.removeItem(at: history)
-                print("Astra transport, scope, sign-in, turn continuity, camera opt-in, replay rejection and cancellation fixtures passed.")
+                print("Astra transport, scope, sign-in, text recall, on-demand and attached vision, privacy, replay rejection and cancellation fixtures passed.")
                 exit(0)
             }
         }

@@ -2208,6 +2208,7 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
                  @"settling": @(settling), @"revision": @(self.neckWriteRevision), @"pan": @(self.commandedNeckPanTarget),
                  @"lower": @(self.commandedLowerNeckTiltTarget), @"upper": @(self.commandedUpperNeckTiltTarget),
                  @"min_pan": @(minTarget), @"max_pan": @(maxTarget), @"targets_per_degree": @(config.panTargetsPerDegree),
+                 @"default_tilt_reference": @"level and upright (operator assumption)",
                  @"calibration_confirmed": @(self.neckSafetyCalibrationConfirmed),
                  @"framing_limits": @[@(config.panCenterTarget), @(config.lowerMinimumTarget), @(config.lowerMaximumTarget),
                                       @(config.upperMinimumTarget), @(config.upperMaximumTarget)],

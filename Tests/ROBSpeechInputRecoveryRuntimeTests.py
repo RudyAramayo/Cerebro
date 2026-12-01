@@ -89,7 +89,7 @@ __WATCHDOG__
 @end
 @implementation Owner @end
 @interface Main:NSObject
-@property (strong) id copilotReviewToken,copilotCameraSession;
+@property (strong) id copilotReviewToken,copilotCameraSession,copilotSpokenTurn;
 @property (copy) NSString *localArmRoutineCallID;
 @property (strong) Owner *autonomyCoordinator;
 @property NSUInteger cancellations,holds,armHolds;
@@ -99,6 +99,10 @@ __WATCHDOG__
     if (token == self.copilotReviewToken && [status isEqual:@"cancelled"]) {
         self.cancellations++; self.copilotReviewToken=nil;
     }
+}
+- (void)closeCopilotVoiceConversationWithAcknowledgement:(BOOL)acknowledge {
+    self.copilotSpokenTurn=nil; self.copilotCameraSession=nil;
+    if (self.copilotReviewToken) [self finishCopilotReview:self.copilotReviewToken status:@"cancelled" detail:@"Input closed"];
 }
 - (void)applyPrioritySoftwareStopWithReason:(NSString *)reason { self.holds++; }
 - (void)performOperatorPriorityStopWithReason:(NSString *)reason { self.armHolds++; }
@@ -172,6 +176,8 @@ int main(int argc, char **argv) { @autoreleasepool {
           @"Repair failed or broadened the priority-Stop lane");
     Main *m=[Main new]; m.autonomyCoordinator=[Owner new]; [m localMicrophoneInputWasInterrupted];
     check(!m.holds && !m.cancellations,@"Idle mic recovery commanded hardware");
+    m.copilotSpokenTurn=[NSObject new]; [m localMicrophoneInputWasInterrupted];
+    check(!m.copilotSpokenTurn && !m.holds && !m.armHolds,@"A view-only spoken turn survived the loss of real microphone input");
     m.copilotReviewToken=[NSObject new]; [m localMicrophoneInputWasInterrupted];
     check(m.cancellations==1 && !m.copilotReviewToken && !m.holds,@"A voice challenge survived interruption");
     m.copilotCameraSession=[NSObject new]; [m localMicrophoneInputWasInterrupted]; m.copilotCameraSession=nil;

@@ -156,6 +156,11 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
     @objc optional func robAIWasInterrupted(_ robAI: ROBAI)
     @objc optional func robAI(_ robAI: ROBAI, copilotTool name: String, arguments: [String: Any],
                               reply: @escaping ([String: Any]) -> Void)
+    @objc(robAI:cameraForSpokenInteraction:arguments:reply:)
+    optional func robAI(_ robAI: ROBAI, cameraForSpokenInteraction interactionID: String, arguments: [String: Any],
+                        reply: @escaping ([String: Any]) -> Void)
+    @objc(robAI:hasCurrentSpokenInteraction:)
+    optional func robAI(_ robAI: ROBAI, hasCurrentSpokenInteraction interactionID: String) -> Bool
     @objc optional func robAI(_ robAI: ROBAI, didReceiveToolCall call: ROBAIRobotToolCall)
     @objc optional func robAI(_ robAI: ROBAI, didCancelToolCallIDs callIDs: [String])
 }
@@ -297,9 +302,25 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
     @objc(sendCopilotText:includeFrontCamera:voiceContext:completion:)
     @MainActor public func sendCopilotText(_ text: String, includeFrontCamera: Bool, voiceContext: [String: Any],
                                             completion: @escaping (String) -> Void) {
-        ROBAstraCopilot.shared.send(text, includeFrontCamera: includeFrontCamera, voiceContext: voiceContext, tool: { [weak self] name, args, reply in
-            guard let self, let dispatch = self.delegate?.robAI(_:copilotTool:arguments:reply:) else {
+        let interactionID = voiceContext["source"] as? String == "local_microphone" ? voiceContext["interaction_id"] as? String : nil
+        ROBAstraCopilot.shared.send(text, includeFrontCamera: includeFrontCamera, voiceContext: voiceContext, currentMicrophoneTurn: { [weak self] in
+            guard let self, let interactionID else { return false }
+            return self.delegate?.robAI?(self, hasCurrentSpokenInteraction: interactionID) == true
+        }, tool: { [weak self] name, args, reply in
+            guard let self, let delegate = self.delegate else {
                 reply(["status": "unavailable", "detail": "Open the main Cerebro window to use robot tools."])
+                return
+            }
+            if name == "camera_control", let interactionID {
+                guard let dispatch = delegate.robAI(_:cameraForSpokenInteraction:arguments:reply:) else {
+                    reply(["status": "unavailable", "detail": "Cerebro could not verify the current microphone interaction."])
+                    return
+                }
+                dispatch(self, interactionID, args, reply)
+                return
+            }
+            guard let dispatch = delegate.robAI(_:copilotTool:arguments:reply:) else {
+                reply(["status": "unavailable", "detail": "Cerebro's native tool dispatcher is unavailable."])
                 return
             }
             dispatch(self, name, args, reply)

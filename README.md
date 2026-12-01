@@ -4,7 +4,7 @@
 
 The development build sends operator commands to GPT-6.2 Astra through a local Codex installation signed in with ChatGPT. Say **“Hey Rob”**, listen for **“Listening,”** and give your request. You can also say **“Hey Rob, turn your head around as far as you can”** in one sentence. Continue without repeating the wake phrase until you say **“stop listening”** or **“Rob, go to sleep,”** or the conversation has been idle for 45 seconds. **Window → ChatGPT Copilot** shows the voice state and accepts typed requests.
 
-Your recognized words go directly to Astra. It reads live travel limits and chooses a pan for the requested view. A bare wake can offer a short room-attention interval. During that approved interval ROB can turn toward one visible head, a visual detail or a less-observed side. Ask what the arms, grippers, treads, torso and three neck axes can do for your task. The body inventory distinguishes supervised motion from model-only previews. To approve a proposed movement, listen to the complete readback, then say **“ROB approve”** and its fresh two-word challenge.
+Your recognized words go directly to Astra. It reads live travel limits and chooses a pan for the requested view. A conversation can start a short room-attention interval automatically. ROB can speak to a person you name, orient its head toward one visible person and inspect the front camera when a visual question needs more detail. Conversation and head-only pan need no spoken approval. ROB announces the camera movement for filming. These features work with the arms offline and the lidar powered off. Ask what the arms, grippers, treads, torso and three neck axes can do for your task. The body inventory distinguishes supervised motion from model-only previews. To approve an arm, torso, base or three-axis framing task, listen to the complete readback, then say **“ROB approve”** and its fresh two-word challenge.
 
 Cerebro restores bounded conversation text for the signed-in account after relaunch. Both previous Live APIs are disabled. For setup, camera sharing, supported actions and recovery, read the [illustrated Copilot guide](docs/chatgpt-copilot.md) or the [Orbitus operator guide](https://www.orbitusrobotics.com/products/cerebro/#chatgpt-copilot).
 
@@ -334,9 +334,7 @@ and check its configured address and network connection before reconnecting.
 The optional Pololu `ticcmd` controls likewise validate the executable and
 report an unavailable tool instead of raising an `NSTask` exception. A custom
 path can be supplied with the `ROBTiccmdExecutablePath` user default.
-The optional RPLidar companion app is resolved from `/Applications`, the
-operator's `Applications` directory, or `ROBRPLidarApplicationPath`; if absent,
-its periodic launcher is skipped safely.
+Conversation and front-camera attention work with the RPLidar scanner powered off. To keep Cerebro from reopening the optional RPLidar companion after launch or wake, set `defaults write com.orbitusrobotics.Cerebro ROBRPLidarAutoLaunchEnabled -bool NO`. Set it to `YES` and relaunch Cerebro to resume the existing helper supervision. When enabled, Cerebro looks in the system and user Applications folders or at `ROBRPLidarApplicationPath`. The preference controls the helper app. The scanner has its own power control.
 
 Every compiled subprocess launch uses the same final preflight: the executable
 path must be absolute, present, not a directory, and executable immediately

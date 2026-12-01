@@ -181,6 +181,7 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 @property (nonatomic, copy) void (^copilotSpeechCompletion)(BOOL);
 @property (nonatomic, assign) BOOL copilotSpeechFinished;
 @property (nonatomic, assign) BOOL fixedListeningAcknowledgement;
+@property (nonatomic, assign) BOOL nativeCameraFilmingCue;
 @property (nonatomic, assign) NSUInteger deliveredLocalFinalGeneration;
 @property (nonatomic, assign) NSUInteger assistantStatusGeneration;
 @property (nonatomic, assign) BOOL assistantStatusResumeRecognition;
@@ -885,7 +886,8 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     // A complete privacy request can close the conversation. A shorter "stop" hypothesis
     // always takes the immediate hold path below and closes dialogue at the same time.
     if (ROBLocalConversationEndPhrase(transcription) &&
-        (!self.recognitionContainsSpeechOutput || (self.copilotSpeechStopOnly && ROBLocalSpeechContainsPriorityStop(transcription))) &&
+        (!self.recognitionContainsSpeechOutput || (self.copilotSpeechStopOnly &&
+            (ROBLocalSpeechContainsPriorityStop(transcription) || (self.nativeCameraFilmingCue && isFinal)))) &&
         (!self.isSpeaking || self.copilotSpeechStopOnly) &&
         (isFinal || ROBLocalSpeechContainsPriorityStop(transcription)) &&
         [self.delegate respondsToSelector:@selector(didRecognizeLocalConversationEnd)]) {
@@ -1314,6 +1316,18 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         [SFSpeechRecognizer authorizationStatus] == SFSpeechRecognizerAuthorizationStatusAuthorized;
 }
 
+- (BOOL)sayConversationalCameraFilmingCue:(NSString *)text completion:(void (^)(BOOL finished))completion
+{
+    // This lane receives only the native camera notice. A final privacy close can be
+    // honored over it because none of its own words is a privacy directive.
+    if (![text hasPrefix:@"Start filming now. "] ||
+        [text rangeOfString:@"sleep" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [text rangeOfString:@"end conversation" options:NSCaseInsensitiveSearch].location != NSNotFound) return NO;
+    if (![self sayCopilotCue:text completion:completion]) return NO;
+    self.nativeCameraFilmingCue = YES;
+    return YES;
+}
+
 - (BOOL)sayCopilotCue:(NSString *)text completion:(void (^)(BOOL finished))completion
 {
     // Native action descriptions and challenges must be spoken in full. Reject a
@@ -1326,6 +1340,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     self.currentTextInput = @"";
     self.assistantStatusGeneration += 1;
     self.assistantStatusResumeRecognition = self.microphoneTapInstalled;
+    self.nativeCameraFilmingCue = NO;
     self.copilotSpeechStopOnly = YES;
     self.fixedListeningAcknowledgement = [text isEqual:@"Listening."];
     self.assistantStatusInputSuppressed = YES;
@@ -1389,6 +1404,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         self.currentTextInput = @"";
         self.assistantStatusInputSuppressed = NO;
         self.copilotSpeechStopOnly = NO;
+        self.nativeCameraFilmingCue = NO;
         // Avoid didFinishProcessingSpeech: that delegate opens a Gemini wake
         // window. An assistant status must preserve the existing wake state.
         if (resume && self.microphoneTapInstalled && !self.hologramRecordingOwnsMicrophone) {
@@ -1587,6 +1603,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     void (^copilotDone)(BOOL) = self.copilotSpeechCompletion;
     self.copilotSpeechCompletion = nil;
     self.copilotSpeechStopOnly = NO;
+    self.nativeCameraFilmingCue = NO;
     self.copilotSpeechFinished = NO;
     self.assistantStatusGeneration += 1;
     self.assistantStatusInputSuppressed = NO;

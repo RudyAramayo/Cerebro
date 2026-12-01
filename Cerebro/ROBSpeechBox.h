@@ -77,6 +77,7 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 /// These local utterances preserve the microphone's priority Stop lane. Completion
 /// runs after the speaker tail and restoration of a fresh recognition request.
 - (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
+- (BOOL)sayConversationalCameraFilmingCue:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
 - (BOOL)sayCopilotCue:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
 - (void)sayPersonalityText:(NSString *)text provider:(NSString *)provider completion:(void (^ _Nullable)(BOOL finished))completion;
 /// Stage delivery keeps normal ROB speech responsive while adding a small

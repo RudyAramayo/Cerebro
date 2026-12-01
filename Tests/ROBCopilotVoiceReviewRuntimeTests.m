@@ -9,6 +9,8 @@
 - (void)reviewCopilotAction:(NSString *)action cue:(NSString *)cue perform:(void (^)(void))perform
                       reply:(void (^)(NSDictionary *))reply;
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
+- (void)localMicrophoneInputWasInterrupted;
+- (BOOL)robAI:(id)ai hasCurrentSpokenInteraction:(NSString *)identifier;
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text;
 - (void)finishCopilotReview:(NSUUID *)token status:(NSString *)status detail:(NSString *)detail;
 - (BOOL)openMicrophoneWindow;
@@ -79,60 +81,79 @@ static void runForUptime(double seconds) {
     }
 }
 static void verifyRoomAttention(id controller, TestSpeech *speech, TestAI *ai) {
-    // The optional waking invitation must never intercept the operator's actual task or grant movement.
+    // Exercise native voice entry and native scheduling. The isolated camera fixture
+    // separately checks delivery, completion and motion guards for each actual cue.
     Class attention = NSClassFromString(@"ROBCopilotRoomAttention");
+    __block BOOL available = YES;
+    __block NSUInteger starts = 0;
     method_setImplementation(class_getClassMethod(attention, NSSelectorFromString(@"sceneStatus")),
         imp_implementationWithBlock(^NSDictionary *(id receiver) {
-            return @{@"available":@YES, @"observation":@"one_head", @"people_seen":@1, @"view_region":@"left"};
+            return @{@"available":@(available), @"observation":available ? @"one_head" : @"stale",
+                     @"people_seen":@1, @"view_region":@"left"};
         }));
     method_setImplementation(class_getInstanceMethod([controller class], NSSelectorFromString(@"copilotCameraHeadStatus")),
         imp_implementationWithBlock(^NSDictionary *(id receiver) { return @{@"status": @"ready"}; }));
-    ai.delayReply = NO; speech.delayReadback = NO;
-    clearCounts();
+    method_setImplementation(class_getInstanceMethod([controller class], NSSelectorFromString(@"handleCopilotCamera:conversational:reply:")),
+        imp_implementationWithBlock(^(id receiver, NSDictionary *args, BOOL conversational, void (^reply)(NSDictionary *)) {
+            check(conversational && [args isEqual:@{@"command":@"attention"}], @"voice setup can start only the native attention operation");
+            starts++;
+            id session = [[NSClassFromString(@"ROBCopilotCameraSession") alloc] init];
+            [session setValue:@"attention" forKey:@"command"]; [session setValue:[attention new] forKey:@"attention"];
+            [session setValue:[NSMutableArray array] forKey:@"commandedDegrees"];
+            [receiver setValue:session forKey:@"copilotCameraSession"];
+            reply(@{@"status":@"active"});
+        }));
+    ai.delayReply = NO; speech.delayReadback = NO; clearCounts();
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
+    NSUInteger before = ai.count;
+    [controller didRecognizeLocalMicrophoneText:@"Someone mentioned Rob"];
+    check(!starts && ai.count == before, @"nearby unaddressed words cannot open a conversation or camera");
     [controller didRecognizeLocalMicrophoneText:@"Hey Rob"];
-    check([speech.utterance containsString:@"watch the room"] && ![controller valueForKey:@"copilotReviewToken"],
-          @"bare wake can offer attention without reserving the microphone for approval");
+    check([speech.utterance isEqual:@"Listening."] && starts == 0 && ![controller valueForKey:@"copilotReviewToken"],
+          @"bare wake acknowledges immediately without holding the microphone for the filming cue");
     [controller didRecognizeLocalMicrophoneText:@"Tell me the temperature"];
-    check([ai.command isEqual:@"Tell me the temperature"] && [ai.voiceContext[@"attention_invitation"] boolValue] &&
-          [ai.voiceContext[@"room_attention"][@"view_region"] isEqual:@"left"] && !sent && !performed,
-          @"unrelated dictated task reaches Astra with its exact words and separate scene metadata");
-    [controller didRecognizeLocalMicrophoneText:@"Yes"];
-    check(![ai.voiceContext[@"attention_invitation"] boolValue] && !sent && !performed, @"invitation cannot carry over");
+    check([ai.command isEqual:@"Tell me the temperature"] && !ai.voiceContext[@"attention_invitation"] &&
+          [ai.voiceContext[@"source"] isEqual:@"local_microphone"] && [ai.voiceContext[@"interaction_id"] length] &&
+          [ai.voiceContext[@"room_attention"][@"view_region"] isEqual:@"left"] &&
+          ![ai.voiceContext[@"camera_attention"][@"active"] boolValue] && starts == 1,
+          @"first substantive spoken question takes precedence and starts camera attention after the reply");
+    [controller didRecognizeLocalMicrophoneText:@"Tell me more"];
+    check([ai.voiceContext[@"camera_attention"][@"active"] boolValue] && starts == 1, @"ordinary follow-up keeps the same interval");
     [controller didRecognizeLocalMicrophoneText:@"end conversation"];
-    [controller didRecognizeLocalMicrophoneText:@"Hey Rob"];
-    [controller didRecognizeLocalMicrophoneText:@"Yes please"];
-    check([ai.command isEqual:@"Yes please"] && [ai.voiceContext[@"attention_invitation"] boolValue] &&
-          ![controller valueForKey:@"copilotReviewToken"] && !performed, @"affirmative is a new request and grants no movement");
-
-    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
+    check(![controller valueForKey:@"copilotCameraSession"], @"privacy close revokes the background interval");
+    available = NO;
     [controller didRecognizeLocalMicrophoneText:@"Hey Rob what time is it"];
-    check([ai.command isEqual:@"Hey Rob what time is it"] && [speech.utterance hasPrefix:@"Fixture reports camera offline."] &&
-          [speech.utterance containsString:@"watch the room"], @"first direct task completes before the optional invitation");
+    check([ai.command isEqual:@"Hey Rob what time is it"] && [speech.utterance isEqual:@"Fixture reports camera offline."] &&
+          starts == 1, @"first one-breath command answered verbatim with stale camera");
+    available = YES;
     [controller didRecognizeLocalMicrophoneText:@"What is two plus two"];
-    check([ai.voiceContext[@"attention_invitation"] boolValue] && ![speech.utterance containsString:@"watch the room"],
-          @"one-breath invitation applies to one answer and does not repeat in the conversation");
-
-    // Model/native callbacks use inert stand-ins. A replacement command must reach the model immediately.
-    propose(controller); speech.completion(YES);
-    [controller setValue:[controller valueForKey:@"copilotReviewToken"] forKey:@"copilotAttentionReviewToken"];
-    [controller setValue:[controller valueForKey:@"copilotVoiceInteractionID"] forKey:@"copilotSpokenTurn"];
-    check(![controller acceptLocalMicrophoneAuthorization:@"Describe the scene"] && !performed &&
-          ![controller valueForKey:@"copilotReviewToken"], @"ordinary new task supersedes an attention-only review");
-    [controller didRecognizeLocalMicrophoneText:@"Describe the scene"];
-    check([ai.command isEqual:@"Describe the scene"], @"task after attention review arrives once");
-
-    id session = [[NSClassFromString(@"ROBCopilotCameraSession") alloc] init];
-    [session setValue:@"attention" forKey:@"command"];
-    [session setValue:[attention new] forKey:@"attention"];
-    [session setValue:[NSMutableArray array] forKey:@"commandedDegrees"];
-    __block NSString *ended = nil;
-    [session setValue:[^(NSDictionary *r) { ended = r[@"status"]; } copy] forKey:@"reply"];
-    [controller setValue:session forKey:@"copilotCameraSession"];
-    [controller didRecognizeLocalMicrophoneText:@"Which arm is ready"];
-    check(!ended && [controller valueForKey:@"copilotCameraSession"] == session &&
-          [ai.command isEqual:@"Which arm is ready"] && !performed, @"ordinary follow-up leaves camera attention active");
-    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
-    check(![controller valueForKey:@"copilotCameraSession"], @"closing the conversation revokes background attention");
+    check(starts == 2, @"a later ordinary interaction can begin attention when vision recovers");
+    id pendingRoom = [controller valueForKey:@"copilotCameraSession"];
+    [pendingRoom setValue:@YES forKey:@"awaitingFilmingCue"];
+    ai.delayReply = YES;
+    [controller didRecognizeLocalMicrophoneText:@"Actually tell me about the camera"];
+    check([ai.command isEqual:@"Actually tell me about the camera"] && ![controller valueForKey:@"copilotCameraSession"] &&
+          ![ai.voiceContext[@"camera_attention"][@"pending_filming_cue"] boolValue],
+          @"a follow-up reaches Astra while the earlier automatic filming notice is in flight");
+    ai.delayReply = NO;
+    [controller didRecognizeLocalMicrophoneText:@"Rob go to sleep"];
+    check(![controller valueForKey:@"copilotCameraSession"] && ![controller valueForKey:@"copilotVoiceInteractionID"],
+          @"sleep ends conversational camera participation immediately");
+    available = NO; ai.delayReply = YES;
+    [controller didRecognizeLocalMicrophoneText:@"Hey Rob describe the camera view"];
+    NSString *viewID = ai.voiceContext[@"interaction_id"];
+    check([controller robAI:ai hasCurrentSpokenInteraction:viewID], @"pending spoken view begins with native live provenance");
+    [controller localMicrophoneInputWasInterrupted];
+    check(![controller robAI:ai hasCurrentSpokenInteraction:viewID] && ![controller valueForKey:@"copilotVoiceInteractionID"],
+          @"input loss revokes the in-flight spoken view even before any movement");
+    ai.reply(@"Late view-only result"); ai.delayReply = NO; available = YES;
+    speech.delayReadback = YES;
+    [controller didRecognizeLocalMicrophoneText:@"Hey Rob"];
+    check(starts == 2, @"bare wake keeps follow-up capture free");
+    void (^oldWake)(BOOL) = speech.completion;
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"]; oldWake(YES);
+    check(starts == 2 && ![controller valueForKey:@"copilotCameraSession"], @"a stale acknowledgment cannot start attention after privacy close");
+    speech.delayReadback = NO;
 }
 int main(int argc, char **argv) { @autoreleasepool {
     check((argc == 2 || argc == 3) && dlopen(argv[1], RTLD_NOW | RTLD_LOCAL) != NULL, @"load built application implementation");
@@ -161,7 +182,7 @@ int main(int argc, char **argv) { @autoreleasepool {
                              imp_implementationWithBlock(^BOOL(id receiver, NSString *text) { return NO; }));
     if (argc == 3 && strcmp(argv[2], "--attention") == 0) {
         verifyRoomAttention(controller, speech, ai);
-        puts("Built native wake, first reply invitation, verbatim follow-up, review preemption, background continuity and privacy closure passed.");
+        puts("Built native wake, automatic attention, verbatim follow-up, source identity, recovered scene, background continuity and privacy closure passed.");
         fflush(stdout); _Exit(0);
     }
     [controller didRecognizeLocalMicrophoneText:@"Rob, what is your camera status?"];

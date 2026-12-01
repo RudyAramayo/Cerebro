@@ -69,7 +69,7 @@ __MATCHER__
 @interface ROBSpeechBox:NSObject
 - (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^)(BOOL))done;
 @property id<ROBSpeechDelegate> delegate;
-@property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,localPriorityStopConsumed,recognitionContainsSpeechOutput,assistantStatusInputSuppressed,copilotSpeechStopOnly;
+@property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,localPriorityStopConsumed,recognitionContainsSpeechOutput,assistantStatusInputSuppressed,copilotSpeechStopOnly,nativeCameraFilmingCue;
 @property NSUInteger recognitionGeneration,localPriorityStopRecognitionGeneration,acknowledgements,speechCancellations,deliveredLocalFinalGeneration;
 @property Request *speechRequest;
 @property NSTimer *debounceSpeechInputTimer;
@@ -228,7 +228,7 @@ __SPEECH_METHODS__
 @end
 @interface Main:NSObject<ROBSpeechDelegate>
 @property NSTimeInterval copilotVoiceAttentionUntil;
-@property NSUUID *copilotSpokenTurn,*copilotReviewToken,*copilotVoiceInteractionID,*copilotAttentionReviewToken,*copilotAttentionInvitationForInteraction;
+@property NSUUID *copilotSpokenTurn,*copilotReviewToken,*copilotVoiceInteractionID,*copilotMayStartAttentionAfterReply;
 @property NSUInteger conversationEnds,cameraCancellations;
 @property ROBCopilotMotionReview *copilotMotionReview;
 @property(copy) void (^copilotVoiceDecision)(NSString *);
@@ -305,6 +305,14 @@ int main(void){@autoreleasepool{
  [box processLocalRecognitionTranscript:@"No go to sleep" isFinal:YES generation:92];
  CHECK(owner.conversationEnds==3 && !owner.copilotVoiceAttentionUntil && !owner.ordinaryInputs &&
        !owner.approvals && ![ROBAmberGestureExecutor shared].globalHolds,@"Name-free sleep correction did not close locally");
+ box.speechRequest=[Request new];box.recognitionGeneration=93;owner.copilotVoiceAttentionUntil=DBL_MAX;
+ box.isSpeaking=YES;box.copilotSpeechStopOnly=YES;box.assistantStatusInputSuppressed=YES;box.recognitionContainsSpeechOutput=YES;
+ [box processLocalRecognitionTranscript:@"Rob go to sleep" isFinal:YES generation:93];
+ CHECK(owner.conversationEnds==3 && owner.copilotVoiceAttentionUntil==DBL_MAX,@"Ordinary speaker echo cannot close the conversation");
+ box.nativeCameraFilmingCue=YES;
+ [box processLocalRecognitionTranscript:@"Rob go to sleep" isFinal:YES generation:93];
+ CHECK(owner.conversationEnds==4 && !owner.copilotVoiceAttentionUntil && !owner.approvals && !owner.ordinaryInputs,@"Sleep while native camera cue plays must close without approval or forwarding");
+ box.isSpeaking=NO;box.copilotSpeechStopOnly=NO;box.assistantStatusInputSuppressed=NO;box.recognitionContainsSpeechOutput=NO;box.nativeCameraFilmingCue=NO;
  box.speechRequest=[Request new];box.recognitionGeneration=10;owner.copilotVoiceAttentionUntil=DBL_MAX;
  AVAudioPCMBuffer *mic=[AVAudioPCMBuffer new];
  box.isSpeaking=YES;[box processCapturedMicrophoneBuffer:mic];

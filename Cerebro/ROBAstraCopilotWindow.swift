@@ -90,7 +90,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         guard let content = window?.contentView else { return }
         let title = NSTextField(labelWithString: "ChatGPT Copilot")
         title.font = .systemFont(ofSize: 24, weight: .semibold)
-        let introduction = NSTextField(wrappingLabelWithString: "Say “Hey Rob” and give your request. You can ask follow-up questions without repeating the wake phrase. Cerebro reads each proposed movement aloud.")
+        let introduction = NSTextField(wrappingLabelWithString: "Say “Hey Rob” once and talk naturally. ROB can look toward you during conversation. A visual question can use one current front-camera image.")
         introduction.textColor = .secondaryLabelColor
         let commandLabel = NSTextField(labelWithString: "Command")
         commandLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
@@ -110,7 +110,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         stop.toolTip = "Request Cerebro’s local priority stop immediately"
         let desktop = NSButton(title: "Open ChatGPT", target: self, action: #selector(showDesktop))
         desktop.toolTip = "Open the command as a new ChatGPT desktop draft for computer use"
-        includeCamera.toolTip = "Share one current image with ChatGPT on this send"
+        includeCamera.toolTip = "Attach a current front-camera image to this typed message"
         let actions = NSStackView(views: [submit, interrupt, stop, desktop])
         actions.spacing = 8
         let voiceLabel = NSTextField(labelWithString: "Voice commands")
@@ -194,10 +194,10 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
     }
 
     @objc private func receivedNativeReceipt(_ notification: Notification) {
-        guard pending != nil, let tool = notification.userInfo?["tool"] as? String,
+        guard let tool = notification.userInfo?["tool"] as? String,
               let state = notification.userInfo?["status"] as? String else { return }
         let names = ["robot_capabilities": "Robot capabilities", "loiter_control": "Base control",
-                     "arm_control": "Arm routine", "camera_control": "Camera head", "torso_control": "Torso yaw", "arm_reach_preview": "Arm reach preview", "pour_preview": "Pour preview"]
+                     "arm_control": "Arm routine", "camera_control": "Camera head", "front_view": "Front camera", "torso_control": "Torso yaw", "arm_reach_preview": "Arm reach preview", "pour_preview": "Pour preview"]
         append("Cerebro", "\(names[tool] ?? tool) · \(state)")
     }
 

@@ -18,6 +18,10 @@ for route in ["sendOperatorText:textInput", "sendOperatorText:watchText", "sendO
     assert route in controller, route
 assert "sendCopilotText(prompt, includeFrontCamera: false)" in facade
 assert "ROBAstraCopilot.shared.send(text, includeFrontCamera: includeFrontCamera" in facade
+assert 'voiceContext["source"] as? String == "local_microphone"' in facade
+assert 'delegate?.robAI?(self, hasCurrentSpokenInteraction: interactionID)' in facade
+assert 'if name == "camera_control", let interactionID' in facade
+assert 'dispatch(self, interactionID, args, reply)' in facade
 for forbidden in ["ROBAstraCopilot", "GeminiRoboticsConfiguration", "ROBAI(", "URLSession"]:
     assert forbidden not in messages, f"Apple Messages gained {forbidden}"
 assert "ROBAstraCopilotOperatorStop" in controller

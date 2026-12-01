@@ -8,7 +8,7 @@ On the robot Mac, sign in to Codex with the ChatGPT account you intend to use. I
 
 For a motion request, open **Cerebro → Settings… → Astra Copilot**. Enter the exact name of an existing iMessage group in **Filming group** and select **Verify Group**. Choose a unique group name with at least two participants. Allow Cerebro to control Messages when macOS asks. If previously denied, check **System Settings → Privacy & Security → Automation → Cerebro → Messages**. Verification pins that group on the robot Mac for future filming notices.
 
-Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the conversation and current voice state. You can give commands without using the window.
+Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the current voice state and typed conversation. The main window’s **Main AI** transcript shows spoken requests and replies. You can give commands without using the window.
 
 ![The Astra Copilot settings show the Filming group field, Verify Group button and confirmation for the synthetic Workshop Demo group.](images/chatgpt-copilot/settings.webp)
 
@@ -16,8 +16,8 @@ Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the conve
 
 ## 2. Wake ROB and keep talking
 
-1. Say **“Hey Rob.”** When Cerebro answers **“Listening,”** give a request such as **“Turn your head around as far as you can.”** A request can also follow “Hey Rob” in the same sentence. A bare wake can include an offer to watch the room.
-2. After Cerebro answers, continue in your own words. For example, ask **“Can the head pan right now?”** and then **“Is there a fresh front-camera image?”** You can leave the Copilot window closed.
+1. Say **“Hey Rob.”** When Cerebro answers **“Listening,”** give a request such as **“Turn your head around as far as you can.”** A request can also follow “Hey Rob” in the same sentence. A bare wake opens the microphone immediately. Head attention can begin with your next request.
+2. After Cerebro answers, continue in your own words. You can say **“Say hello to Sam”**, **“Look over here,”** or **“What color is the card I’m holding?”** You can leave the Copilot window closed.
 3. Say **“stop listening,” “end conversation,”** or **“Rob, go to sleep.”** Cerebro handles these requests on the Mac, closes the conversation and ends room attention. It also returns to standby after 45 seconds without a new request. The timer pauses while Astra works and speaks. Say **“Hey Rob”** to start again. **“ROB stop”** requests an immediate robot hold. If the speech recognizer hears only **“stop”** first, Cerebro also requests a hold and ends the conversation. For a conversation-only close, say **“end conversation.”**
 
 ![The Voice commands area shows that the open conversation is listening for a request.](images/chatgpt-copilot/command.webp)
@@ -28,7 +28,7 @@ Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the conve
 
 *After the conversation closes, say “Hey Rob” to start the next one.*
 
-If **Voice commands** shows **Waiting for local microphone input**, check the selected microphone and its input level in **System Settings → Sound → Input**. Allow Cerebro in **System Settings → Privacy & Security → Microphone** and **Speech Recognition**, then say **“Hey Rob”** again. Apple recognizes the command on the Mac. The final command text goes to the ChatGPT account used by Codex. Nearby voices can be heard during an open conversation. Movement approval accepts a fresh final microphone transcript containing the spoken challenge. Speaker identity is unverified.
+If **Voice commands** shows **Waiting for local microphone input**, check the selected microphone and its input level in **System Settings → Sound → Input**. Allow Cerebro in **System Settings → Privacy & Security → Microphone** and **Speech Recognition**, then say **“Hey Rob”** again. Apple recognizes the command on the Mac. The final command text goes to the ChatGPT account used by Codex. Nearby voices can be heard during an open conversation. For actions that require approval, Cerebro accepts a fresh final microphone transcript containing the spoken challenge. It does not authenticate the speaker.
 
 ![The synthetic microphone recovery state shows Waiting for local microphone input in the Voice commands area.](images/chatgpt-copilot/microphone.webp)
 
@@ -40,7 +40,7 @@ To type instead, enter the request in **Command** and choose **Send to Astra** o
 
 The bundled **Cerebro-Copilot.md** profile tells Astra which Cerebro tools it can ask for and what each result means. On your first spoken request after relaunch, Cerebro loads the signed-in account’s saved conversation context from the robot Mac. You can say **“Remember that I prefer short status replies.”** After restarting and waking ROB, ask **“What reply style did I ask you to remember?”**
 
-Cerebro keeps text from up to six recent exchanges, condensed text from up to twelve older exchanges, and up to eight explicit notes. Start a note with **“remember,” “from now on,”** or **“I prefer.”** A thread starts fresh at twelve turns or 24 KB of conversation text. The retained text can accompany your next model request. A remembered motion request or approval grants no permission to move. A new movement needs a current request, fresh review and live hardware checks.
+Cerebro keeps text from up to six recent exchanges, condensed text from up to twelve older exchanges, and up to eight explicit notes. Start a note with **“remember,” “from now on,”** or **“I prefer.”** A thread starts fresh at twelve turns or 24 KB of conversation text. The retained text can accompany your next model request. A saved conversation cannot restart motion. Cerebro checks current hardware before each new action. Task movements that require spoken approval need a fresh review.
 
 ![The actual Copilot window shows a synthetic question about a previously stated preference and the example reply.](images/chatgpt-copilot/recall.webp)
 
@@ -48,27 +48,29 @@ Cerebro keeps text from up to six recent exchanges, condensed text from up to tw
 
 ## 3. Use the result to choose an action
 
-**1. Describe the view you want.** Say **“Turn your head around as far as you can.”** Astra reads the actual neck status and chooses up to four pan positions relative to where the head starts. The available travel changes with lower-neck posture. Cerebro fits each proposed angle to the current envelope, removes repeated targets and reads out the achievable directions and angles. A request for a full turn can result in a much smaller one. To ask about the result, say “How far did you command the head to turn?”
+**1. Describe the view you want.** Say **“Turn your head around as far as you can.”** Astra reads the actual neck status and chooses up to four pan positions relative to where the head starts. The available travel changes with lower-neck posture. Cerebro fits the sequence to the current envelope and removes repeated targets. For head-only pan, it gives the filming notice and can proceed without asking for approval. A request for a full turn can result in a much smaller one. To ask about the result, say “How far did you command the head to turn?”
 
 ![The Copilot transcript shows an example head command and the available travel from its starting posture.](images/chatgpt-copilot/response.webp)
 
 *The fixture has six degrees available to the left and eleven to the right. Ask for status to hear the range on your robot.*
 
-**2. Let ROB attend to the room.** Cerebro checks the front camera locally for people and areas that attract visual attention. When the scene is fresh and the head is available, a bare **“Hey Rob”** can offer **“Shall I watch the room while we talk?”** Say **“yes”** to request this interval, then listen for Cerebro’s movement proposal and give the spoken approval in step 4. A command spoken with the wake phrase goes straight to Astra. If its reply involved no movement review and the head is available, ROB can offer room attention after the answer. You can ask **“What do you notice?”** for a status-only response.
+**2. Talk and ask for attention.** Say **“Hey Rob”**, then **“Look at me”** or **“Say hello to Sam.”** ROB can speak to a person you name and use its pan axis to participate in the conversation. A spoken challenge is unnecessary for either. The name comes from the conversation. A visible head alone does not tell ROB who spoke.
 
-![A synthetic Copilot conversation reports one visible head on the left from the native observation.](images/chatgpt-copilot/awareness.webp)
+With the front camera available, local vision looks for a visible head or a visually interesting area. During a conversation ROB can start a camera-only attention interval when the head and recent local observation are ready. A bare **“Hey Rob”** gets an immediate **“Listening.”** Give your request. If you ask for attention, ROB can start it during that turn. After an ordinary social reply, it can begin attending automatically when the camera and head are ready. A filming notice announces each camera sequence in the configured group and aloud. An attention interval already in progress continues when you ask again.
 
-*The local observation provides a count, a part of the view and the sample age. The fixture contains no image of a person.*
+![Main AI shows a greeting to Sam and an example spoken request for camera attention. ROB acknowledges that the controller is simulated.](images/chatgpt-copilot/awareness.webp)
 
-During the approved interval, ROB can orient toward one visible head, glance toward a visual detail, or survey a less-observed part of the view. It chooses each correction from a new local frame. The interval lasts up to 45 seconds, within eight degrees of the starting pan. Multiple people or an uncertain head cause it to hold. Ordinary questions can continue while attention runs. Lost frames, a competing controller, a conflicting movement request or closing the conversation end the interval. A duplicate request does not extend the interval. A new interval needs fresh authority. If the camera is unavailable, an ordinary commanded pan can still proceed when the neck itself is ready.
+*These Main AI message bubbles replay a test conversation. Astra greeted Sam, then requested camera attention. Both exchanges used the local room description and sent zero images.*
 
-**3. Ask which parts can help.** Say **“Which parts can you use for this task?”** Astra can inspect the physical left and right arms and grippers, treads, torso yaw, neck pan, lower neck and upper neck. A native status reply describes the movement available now. A motor listed in the inventory still needs the feedback, calibration and clearance of its own routine.
+Within an interval, fresh front-camera observations guide small turns toward one visible head, a visual detail or a less-observed sector. Each interval covers up to 45 seconds and eight degrees on either side of the starting pan. When several people are visible or the head position is uncertain, ROB holds its gaze. A stale camera frame, another controller taking the head or the end of the conversation ends attention. If you give a new request while the filming notice is still pending, the new turn takes precedence. Ordinary conversation still works with the arms offline and the RPLidar powered off. A head request keeps the base parked.
 
-![The actual Copilot window displays a synthetic robot capability summary covering arms, grippers, treads, torso and neck.](images/chatgpt-copilot/body.webp)
+**3. Ask which parts can help.** Say **“Which parts can you use for this task?”** Astra can inspect the physical left and right arms and grippers, treads, torso yaw, neck pan, lower neck and upper neck. A native status reply describes the movement available now. For ordinary conversation ROB assumes the camera is level and the neck upright when describing its viewpoint. This is an operating assumption. A measured pose or calibrated tilt needs separate evidence. A motor listed in the inventory still needs the feedback, calibration and clearance of its own routine.
+
+![The Copilot transcript shows a synthetic example with available head pan, offline arms and lidar powered down.](images/chatgpt-copilot/body.webp)
 
 *Ask for the state of a particular part when a task needs it. The example reports a ready pan axis.*
 
-**4. Choose a viewpoint or preview a reach.** To frame the hands or work surface, ask ROB to look there. The native framing operation centers pan, stages the lower neck upright and sets upper camera tilt to the reviewed viewpoint. It checks neck calibration and the saved limits. The controller can report commanded positions and elapsed settling time. It has no position sensor for these three neck axes. If the framing check fails, ROB gives the reason. Lower and upper tilt use the supervised task viewpoints. Independent arbitrary tilt angles still require commissioning.
+**4. Choose a viewpoint or preview a reach.** To frame the hands or work surface, ask ROB to look there. This three-axis task needs a spoken review. The framing operation centers pan, stages the lower neck upright and sets upper camera tilt to the reviewed viewpoint. It checks neck calibration and the saved limits. The controller can report commanded positions and elapsed settling time. It has no position sensor for these three neck axes. If the framing check fails, ROB gives the reason. Lower and upper tilt use the supervised task viewpoints. Independent arbitrary tilt angles still require commissioning.
 
 For an arm-relative move, say **“Preview raising your left hand three centimeters.”** Either arm can preview an offset up to ten centimeters in total, using a fresh set of arm encoders when available and a labeled saved model reference otherwise. The modeled reach is position-only. It has no freeform physical execution path.
 
@@ -76,27 +78,33 @@ For an arm-relative move, say **“Preview raising your left hand three centimet
 
 *The illustrated reach uses fixture data. No motor command is issued by a preview.*
 
-**Torso and base.** For a small body turn, say **“Turn your torso five degrees left.”** Cerebro reviews one relative yaw of up to fifteen degrees in either direction, with fresh torso feedback, arm clearance and people clearance. For a supervised roam, describe the desired time or radius. The local base session accepts 1–30 seconds and a radius of 0.25–1 meter at 10% speed. The paired treads stay under local lidar and planner control. Bounded left or right steering, pause and resume refer to the active session.
+**Torso and base.** For a small body turn, say **“Turn your torso five degrees left.”** Cerebro reviews one relative yaw of up to fifteen degrees in either direction, with fresh torso feedback, arm clearance and people clearance. For a supervised roam, describe the desired time or radius. The local base session accepts 1–30 seconds and a radius of 0.25–1 meter at 10% speed. The paired treads stay under local lidar and planner control. Powering down the lidar saves power and makes lidar-dependent navigation unavailable. Bounded left or right steering, pause and resume refer to the active session.
+
+For a power-saving setup, run `defaults write com.orbitusrobotics.Cerebro ROBRPLidarAutoLaunchEnabled -bool NO` on the robot Mac and relaunch Cerebro. This keeps the optional RPLidar helper from reopening after app launch or Mac wake. To resume helper supervision, use the same command with `YES` and relaunch. The scanner has its own power switch.
 
 **Searching with the arms.** For a can on the table, start with “Search the left workspace for a can.” ROB can also prepare both empty arms for a task. Its readback covers any empty-jaw calibration and opening that the routine requires. The search can move the neck. Request recycling only when the orange bucket is the intended destination. For a right-arm pickup and short lift, the one-shot spoken route requires empty jaws, measured camera registration, current can geometry, fresh feedback and a clear path. An active authorized right-can campaign can also supply its bounded pickup routine. A paused job or uncertain payload blocks the request. For an object already aligned between the jaws, identify it explicitly in the grasp request.
 
-A front-camera still can help Astra understand what “this” refers to. For speech, say **“Hey Rob, share front camera and describe what you can see.”** The explicit **“share front camera”** prefix requests one still. For a typed command, check **Include Front Camera** before sending. The still goes to the signed-in model with the command. If fresh imagery is unavailable, check the camera or resend with the camera option off. The checkbox resets after the send.
+**Ask a visual question.** Say **“What color is the card I’m holding?”** during the conversation. Astra can request a fresh front-camera still if the local observation lacks the detail needed to answer. A greeting or an ordinary audio-only question can proceed without a still. Cerebro can send one front-camera JPEG, captured within 1.2 seconds, to the ChatGPT account used by Codex for the current spoken turn. Camera depth, other cameras and the Mac screen are outside that request. If a fresh image is unavailable, ROB can explain what it needs. For a typed command, use **Include Front Camera** to attach one still. The checkbox resets after sending.
+
+![The native Main AI transcript shows a question about card color and the answer “It’s yellow.”](images/chatgpt-copilot/observe.webp)
+
+*Astra requested one generated yellow-card image in this test. The screenshot replays its recorded answer in the Main AI transcript.*
 
 A camera still identifies a possible object. Physical reachability, clearance and grasp need current evidence. Cerebro checks current sensing, controller ownership, position and approval requirements for the chosen routine. Astra receives the native status and available evidence. A workspace search can report which targets were seen or localized, candidate counts and whether the observations included depth. These results help Astra decide whether a new observation is needed. Reported acceptance begins a request. A successful physical pickup needs evidence that the object followed the gripper. A complete pour additionally needs evidence of the container’s position and actual liquid transfer.
 
 Ask “Preview the can pour” for a ghost rehearsal using the saved example scene. This computes an offline modeled trajectory. Physical pouring still requires a separate commissioned workflow. A spoken request can start a short local social roam after approval and fresh all-around lidar clearance. For a destination route, use the separate controller navigation workflow.
 
-## 4. Approve or decline a proposed movement
+## 4. Approve a task movement
 
-Listen to the complete proposed movement and its fresh two-word challenge. When ROB finishes the readback and is listening for your decision, say **“ROB approve”** followed by both words you just heard. To decline, say **“ROB cancel.”** You have 15 seconds once listening opens. A mismatched approval, cancellation or timeout consumes the challenge. Make a fresh request to receive new words. The example in the illustration applies only to that proposal.
+For an arm task, torso turn, base roam or a three-axis head framing task, listen to the complete proposed movement and its fresh two-word challenge. A head pan or attention interval from the open voice conversation uses the filming notice directly. Typed movement requests retain their spoken review. When ROB finishes the readback and is listening for your decision, say **“ROB approve”** followed by both words you just heard. To decline, say **“ROB cancel.”** You have 15 seconds once listening opens. A mismatched approval, cancellation or timeout consumes the challenge. Make a fresh request to receive new words. The example in the illustration applies only to that proposal.
 
 After approval, Cerebro sends the filming notice to the configured robot Messages group, speaks the same cue, then rechecks the operation before dispatch. Only the action-specific notice is sent to the pinned group. If Messages cannot accept the notice, the motion request stops. Messages acceptance records the outgoing send. Check the conversation for delivery status.
 
-![The Voice commands panel shows the camera movement that Cerebro describes aloud.](images/chatgpt-copilot/proposal.webp)
+![The Voice commands panel shows a synthetic five-degree left torso turn and its spoken challenge.](images/chatgpt-copilot/proposal.webp)
 
 *Listen to the complete proposal. Confirm the movement and its ending position before speaking the requested phrase.*
 
-![Voice commands lists the exact two-word approval phrase for this synthetic camera-pan proposal.](images/chatgpt-copilot/listening.webp)
+![Voice commands lists the two-word challenge for the synthetic torso-turn proposal.](images/chatgpt-copilot/listening.webp)
 
 *Speak only after the readback ends. Each new review uses different words.*
 
@@ -104,11 +112,11 @@ After approval, Cerebro sends the filming notice to the configured robot Message
 
 *The fixture declined the proposal. A new request starts a fresh review.*
 
-When the reviewed pan targets have been sent, **Camera head · commanded** appears in the Copilot window. Ask for a fresh image if the task depends on what the head actually sees.
+For a separate spoken pan request, ROB can report the commanded angle in **Main AI** after the filming cue. For a typed pan request, the Copilot window still opens the spoken review and shows **Camera head · commanded** when the targets have been sent. Ask for a fresh view if the task depends on what the camera actually sees.
 
-![The synthetic transcript shows Camera head · commanded and a reply about the achievable pan.](images/chatgpt-copilot/pan-commanded.webp)
+![The synthetic Main AI conversation shows ROB reporting a commanded 11-degree pan and the lack of shaft feedback.](images/chatgpt-copilot/pan-commanded.webp)
 
-*The guide fixture supplies the receipt. No servo command was sent during the capture.*
+*The guide fixture supplies this example response. No servo command was sent during the capture.*
 
 Say **“ROB stop”** to request a priority stop. **Robot Stop** is also available on screen. Status checks and the offline pour preview need no movement approval.
 
@@ -116,7 +124,7 @@ Say **“ROB stop”** to request a priority stop. **Robot Stop** is also availa
 
 Say **“ROB cancel”** to end Astra’s turn, or use **Stop Turn** in the window. An interrupted command appears in the transcript. Use **Robot Stop** for an active robot operation. If the reply reports missing sign-in, a missing Codex executable or unavailable model access, resolve the stated issue first, then send a new status-only command. Review the current robot state before repeating a motion request.
 
-If the robot stops hearing you after a long idle period or sleep, give the audio input time to reconnect. Cerebro checks for recent microphone samples even when macOS reports the engine running. Sustained input loss closes a pending voice review and ends active Copilot motion under supervision. Once the panel reports listening again, repeat the request and use its fresh approval challenge.
+If the robot stops hearing you after a long idle period or sleep, give the audio input time to reconnect. Cerebro checks for recent microphone samples even when macOS reports the engine running. Sustained input loss closes the voice conversation, cancels any pending motion review and invalidates a pending camera view. An active supervised movement is held. Once microphone input recovers, say **“Hey Rob”** and give the request again. If the task needs review, use its new challenge.
 
 ![Cerebro displays a blocked camera framing receipt and the synthetic calibration reason.](images/chatgpt-copilot/recovery.webp)
 
@@ -128,11 +136,15 @@ For a computer task outside the in-app robot tools, say **“Hey Rob, open ChatG
 
 ## Other input and billing
 
-In the main robot window, **Send to ROB** also submits an operator message. Apple Speech recognizes your voice on the Mac. Cerebro sends the final transcribed command directly to the signed-in Astra session. The model reports text and image input, and the sound of your voice stays on the Mac. You can explicitly request one front-camera still. The automatic scene summary provides anonymous detection counts, horizontal region and freshness. Spoken replies play through ROB’s local speech output. Messages conversations use their own local inference. Background robot and show dialogue stays local. Each Copilot turn uses the account selected in Codex. Changing Cerebro’s routing stops its Live API calls. Existing Google project billing, credit purchases and other applications using those credentials are managed separately.
+In the main robot window, **Send to ROB** also submits an operator message. Apple Speech recognizes your voice on the Mac. Cerebro sends the final transcribed command directly to the signed-in Astra session. The model reports text and image input, and the sound of your voice stays on the Mac. The automatic scene summary provides anonymous detection counts, horizontal region and freshness. When a spoken question needs visual details, Astra can request a front-camera still for that turn. Images stay out of the local conversation checkpoint. Spoken replies play through ROB’s local speech output. Messages conversations use their own local inference. Background robot and show dialogue stays local. Each Copilot turn uses the account selected in Codex. Changing Cerebro’s routing stops its Live API calls. Existing Google project billing, credit purchases and other applications using those credentials are managed separately.
 
 ## Development verification
 
-The November 30 dynamic-motion development build was installed on the robot Mac and restarted with the robot idle. It received fresh microphone samples, transcribed an addressed request, and answered a follow-up without a second wake phrase. A separate loudspeaker question asking about the robot’s body capabilities could not be confirmed in that test. The head, arms, torso and treads were not exercised.
+The November 30 conversation-attention development build was signed, installed and restarted on the robot Mac. After startup, its microphone reported fresh samples, pan was available, the arms were offline and the RPLidar helper was configured to stay off. No motion, mission or voice review was active at the status check. Physical head tracking and conversation over moving motors were not exercised.
+
+In a November 30 signed-in Astra test, a greeting to Sam used no images, a question about a colored card used one generated image and received the correct answer, and an attention request checked head status and activated the simulated camera controller without sending another image. The test used no real people, microphones or motors.
+
+The earlier November 30 dynamic-motion development build was installed on the robot Mac and restarted with the robot idle. It received fresh microphone samples, transcribed an addressed request, and answered a follow-up without a second wake phrase. A separate loudspeaker question asking about the robot’s body capabilities could not be confirmed in that test. The head, arms, torso and treads were not exercised.
 
 That room test uncovered a request to go to sleep reaching Astra while the conversation stayed open. In the revised signed installation, both observed forms of the request passed local close checks against the installed code. A status-only workshop check reported available pan travel and separately identified the missing calibration and feedback for other movement requests.
 
@@ -150,4 +162,4 @@ In a separate two-turn test with a real signed-in Astra session and simulated ro
 
 ## Screenshot provenance
 
-Guide edition 5 · November 30, 2026. The illustrations render Cerebro’s actual AppKit controls with synthetic commands and replies in an isolated fixture. No robot hardware, camera capture or external model was used to produce them.
+Guide edition 6 · November 30, 2026. The illustrations render Cerebro’s AppKit controls with synthetic commands, replies and timestamps. The greeting, attention, card and commanded-pan examples use the Main AI transcript rows. The greeting, attention and card replies come from a separate signed-in Astra test with simulated controllers and a generated image. The setup, voice status, review and typed examples use the Settings and Copilot panels. No robot hardware, camera capture or external model was used to produce them.

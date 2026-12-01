@@ -91,7 +91,7 @@ enum {AVSpeechBoundaryImmediate=0};
 @end
 @interface Box:NSObject
 @property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,assistantStatusInputSuppressed;
-@property BOOL copilotSpeechStopOnly,copilotSpeechFinished,fixedListeningAcknowledgement;
+@property BOOL copilotSpeechStopOnly,copilotSpeechFinished,fixedListeningAcknowledgement,nativeCameraFilmingCue;
 @property BOOL isLocalCopilotVoiceReady;
 @property(copy) void(^copilotSpeechCompletion)(BOOL);
 @property BOOL assistantStatusResumeRecognition,microphoneTapInstalled,recognizerStartInProgress;

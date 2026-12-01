@@ -9,6 +9,9 @@
 - (void)robAI:(id)ai copilotTool:(NSString *)tool arguments:(NSDictionary *)args reply:(void (^)(NSDictionary *))done;
 - (void)copilotToolCancelled:(NSNotification *)notification;
 - (void)updateCopilotCameraPerson:(id)person;
+- (BOOL)robAI:(id)ai hasCurrentSpokenInteraction:(NSString *)identifier;
+- (void)robAI:(id)ai cameraForSpokenInteraction:(NSString *)identifier arguments:(NSDictionary *)args reply:(void (^)(NSDictionary *))done;
+- (void)closeCopilotVoiceConversationWithAcknowledgement:(BOOL)acknowledge;
 @end
 
 @interface CameraStandIn : NSObject
@@ -57,6 +60,22 @@
 @property (copy) NSString *source;
 @end
 @implementation FixtureHead @end
+
+@interface FixtureCameraSpeech : NSObject
+@property BOOL isLocalCopilotVoiceReady, assistantStatusInputSuppressed;
+@property(copy) NSString *cue;
+@property(copy) void (^spoken)(BOOL);
+@end
+@implementation FixtureCameraSpeech
+- (BOOL)sayConversationalCameraFilmingCue:(NSString *)cue completion:(void (^)(BOOL))spoken {
+    self.cue = cue; self.spoken = spoken; return YES;
+}
+@end
+
+@interface FixtureCameraAI : NSObject @end
+@implementation FixtureCameraAI
+- (void)cancelCopilot {}
+@end
 
 static NSString *action, *ownerBlock;
 static void (^grant)(void);
@@ -221,6 +240,75 @@ int main(int argc, char **argv) { @autoreleasepool {
     tick(.16); request(controller, @{@"command":@"status"});
     check(![receipt[@"room_attention"][@"active"] boolValue] &&
         [receipt[@"room_attention"][@"last_outcome"][@"status"] isEqual:@"completed"], @"background attention expires independently");
-    puts("Built camera control passed: dynamic degree paths and clipping, native framing calibration and posture checks, passive observation availability, readiness, review, cancellation, relay veto, fresh corrections, loss and expiry. Isolated stand-ins only.");
+    // A real spoken-origin delegate call skips only the approval challenge for pan/attention.
+    // Simulate both filming transports separately to exercise cancellation and stale callbacks.
+    Class notice = NSClassFromString(@"Cerebro.ROBCopilotFilmingNotice");
+    __block BOOL configured = YES;
+    __block NSUInteger notices = 0;
+    __block void (^sent)(BOOL) = nil;
+    method_setImplementation(class_getClassMethod(notice, NSSelectorFromString(@"configured")),
+        imp_implementationWithBlock(^BOOL(id receiver) { return configured; }));
+    method_setImplementation(class_getClassMethod(notice, NSSelectorFromString(@"sendCue:completion:")),
+        imp_implementationWithBlock(^(id receiver, NSString *cue, void (^done)(BOOL)) {
+            check([cue hasPrefix:@"Start filming now."], @"conversational camera has a real notice description");
+            notices++; sent = [done copy];
+        }));
+    FixtureCameraSpeech *speech = [FixtureCameraSpeech new];
+    speech.isLocalCopilotVoiceReady = YES;
+    FixtureCameraAI *ai = [FixtureCameraAI new];
+    [controller setValue:speech forKey:@"speechBox"]; [controller setValue:ai forKey:@"robAI"];
+    NSUUID *interaction = NSUUID.UUID;
+    [controller setValue:interaction forKey:@"copilotSpokenTurn"];
+    [controller setValue:interaction forKey:@"copilotVoiceInteractionID"];
+    void (^spokenRequest)(NSDictionary *) = ^(NSDictionary *args) {
+        [controller robAI:ai cameraForSpokenInteraction:interaction.UUIDString arguments:args
+            reply:^(NSDictionary *result) { receipt = result; replies++; }];
+    };
+    serial = reset(controller); NSDictionary *left = @{@"command":@"orient", @"pan_offsets_degrees":@[@2]};
+    check(![controller robAI:nil hasCurrentSpokenInteraction:interaction.UUIDString] &&
+        ![controller robAI:ai hasCurrentSpokenInteraction:NSUUID.UUID.UUIDString] &&
+        [controller robAI:ai hasCurrentSpokenInteraction:interaction.UUIDString], @"live turn and native sender identity");
+    [controller robAI:ai cameraForSpokenInteraction:NSUUID.UUID.UUIDString arguments:left
+        reply:^(NSDictionary *r) { receipt = r; }];
+    check([receipt[@"status"] isEqual:@"cancelled"] && !notices && !serial.writes.count, @"stale spoken request cannot use camera");
+    spokenRequest(left);
+    check(notices == 1 && !grant && !serial.writes.count && ![controller valueForKey:@"copilotReviewToken"], @"no verbal approval or write before group cue");
+    sent(YES);
+    check([speech.cue containsString:@"degrees left"] && !serial.writes.count, @"spoken filming notice before pan");
+    speech.spoken(YES); speech.spoken(YES);
+    check(serial.writes.count == 1 && replies == 1 && [receipt[@"status"] isEqual:@"commanded"], @"one conversational pan dispatch");
+    serial = reset(controller); spokenRequest(left); sent(NO);
+    check(!serial.writes.count && [receipt[@"status"] isEqual:@"blocked"], @"failed filming notice blocks pan");
+    serial = reset(controller); spokenRequest(left); sent(YES); speech.spoken(NO);
+    check(!serial.writes.count && [receipt[@"status"] isEqual:@"blocked"], @"interrupted spoken cue blocks pan");
+    serial = reset(controller); spokenRequest(left); sent(YES);
+    ownerBlock = @"A shoulder accessory became active."; speech.spoken(YES);
+    check(!serial.writes.count && [receipt[@"status"] isEqual:@"blocked"], @"accessory interlock after filming");
+    serial = reset(controller); configured = NO; spokenRequest(left);
+    check(!serial.writes.count && [receipt[@"status"] isEqual:@"blocked"], @"no configured group means no pan"); configured = YES;
+    serial = reset(controller); serial.calibration = YES; NSUInteger prev = notices;
+    spokenRequest(@{@"command":@"frame", @"viewpoint":@"hands"});
+    check(grant && notices == prev && !serial.writes.count, @"lower/upper framing still reviewed in spoken conversations");
+    serial = reset(controller); frameTime = 0;
+    spokenRequest(@{@"command":@"attention"});
+    check(notices == prev + 1 && !grant && !replies, @"spoken attention cues without opening a challenge");
+    spokenRequest(@{@"command":@"attention"});
+    check(notices == prev + 1 && [receipt[@"status"] isEqual:@"pending"] && ![receipt[@"room_attention"][@"active"] boolValue],
+        @"duplicate while cue pending sends no second notice");
+    sent(YES); speech.spoken(YES);
+    check([receipt[@"status"] isEqual:@"active"] && !serial.writes.count, @"attention opens after the complete notice");
+    double originalRemaining = [receipt[@"room_attention"][@"remaining_seconds"] doubleValue];
+    spokenRequest(@{@"command":@"attention"});
+    check(notices == prev + 1 && [receipt[@"status"] isEqual:@"active"] &&
+          [receipt[@"room_attention"][@"remaining_seconds"] doubleValue] <= originalRemaining && !serial.writes.count,
+          @"an already active camera serves a second spoken attention request with no filming notice or renewal");
+    [controller closeCopilotVoiceConversationWithAcknowledgement:NO];
+    frameTime = NSProcessInfo.processInfo.systemUptime; tick(.2);
+    check(![controller valueForKey:@"copilotCameraSession"] && !serial.writes.count, @"spoken close revokes automatic session");
+    [controller setValue:interaction forKey:@"copilotSpokenTurn"]; [controller setValue:interaction forKey:@"copilotVoiceInteractionID"];
+    serial = reset(controller); spokenRequest(left); void (^late)(BOOL) = sent;
+    [controller closeCopilotVoiceConversationWithAcknowledgement:NO]; late(YES);
+    check(replies == 1 && !serial.writes.count && [receipt[@"status"] isEqual:@"cancelled"], @"sleep discards delayed filing for explicit pan");
+    puts("Built camera control passed: dynamic degree paths and clipping, native framing calibration and posture checks, passive observation availability, readiness, current spoken camera origin, filming without a challenge, typed and posture review, cancellation, relay veto, fresh corrections, loss and expiry. Isolated stand-ins only.");
     fflush(stdout); _Exit(0);
 } }

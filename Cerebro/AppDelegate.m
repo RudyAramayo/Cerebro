@@ -19,6 +19,7 @@
 static NSString * const ROBDepthCameraSocketDefaultsKey = @"ROBDepthCameraSocketPath";
 static NSString * const ROBDepthCameraServiceReadyNotification = @"ROBDepthCameraServiceReady";
 static NSString * const ROBLegacyLuxonisUVCDefaultsKey = @"ROBAllowLuxonisUVCFallback";
+static NSString * const ROBRPLidarAutoLaunchKey = @"ROBRPLidarAutoLaunchEnabled";
 static NSString * const ROBDevelopmentModeDefaultsKey = @"ROBDevelopmentMode";
 static NSString * const ROBShowControllerInputDiagnosticsNotification = @"ROBShowControllerInputDiagnostics";
 static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopmentModeDidChange";
@@ -106,7 +107,8 @@ static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopme
     [self utcWebCamCheck];
     [[ROBInsta360CameraService shared] start];
     [[ROBMLXRuntime shared] prepareVisionModel];
-    //Give RPLidar 10 seconds to warm up as the macmini is booting quite fast
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{ROBRPLidarAutoLaunchKey: @YES}];
+    // Give the companion time to finish its own startup before supervising it.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self rpLidarCheck];
     });
@@ -565,12 +567,15 @@ static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopme
 }
 
 
-- (void) rpLidarCheck {
-    
+- (void)rpLidarCheck
+{
+    if (![NSUserDefaults.standardUserDefaults boolForKey:ROBRPLidarAutoLaunchKey] || self.rplidarCheckTimer.valid) return;
     self.rplidarCheckTimer = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer * _Nonnull timer) {
-        //open RPLidar only after 10 seconds to let it start up
-        // /usr/bin/open /Users/rob/Library/Developer/Xcode/DerivedData/RPLidar-fziuydzdocbagjfcyicbboaqukse/Build/Products/Debug-iphoneos/.XCInstall/RPLidar.app
-        
+        if (![NSUserDefaults.standardUserDefaults boolForKey:ROBRPLidarAutoLaunchKey]) {
+            [timer invalidate];
+            return;
+        }
+
         // NSWorkspace supplies the running GUI-app snapshot. Spawning ps and
         // draining its stdout here blocked the same main queue as ROBControl.
         BOOL rplidarIsRunning = NO;
