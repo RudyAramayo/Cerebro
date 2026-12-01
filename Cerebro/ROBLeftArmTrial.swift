@@ -861,7 +861,7 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
         let command: String
         switch scope {
         case .search, .recycle: command = scope.rawValue
-        case .pickup:
+        case .pickup, .rightRecycle:
             let broker = ROBControllerArmApproval.shared
             guard !broker.standingLocalCanCampaignActive, !broker.standingCanCampaignMayHoldPayload,
                   !isRunning, !graspBeforeDestination, previewedCanGrasp == nil,
@@ -871,8 +871,8 @@ private struct ROBPassiveFeedbackPause:LocalizedError {
                 completion(["status": "blocked", "detail": "Resolve the current arm task, campaign or payload first."]); return
             }
             command = "right_recycle_can"
-        case .grab:
-            completion(["status": "rejected", "detail": "Paired arm grip belongs to the paired coordinator."]); return
+        case .grab, .prepare:
+            completion(["status": "rejected", "detail": "Paired arm routines belong to the paired coordinator."]); return
         }
         performImpl(command, target: "", localReceiptOnly: false, reviewedCopilot: scope, completion: completion)
     }

@@ -34,6 +34,7 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 - (void)willSpeakWord:(NSRange)characterRange ofString:(NSString *)string;
 
 @optional
+- (void)localMicrophoneInputWasInterrupted;
 - (void)didRecognizeLocalConversationEnd;
 - (void)didRecognizeLocalPriorityStop:(NSString *)transcript;
 /// Exactly one clean final transcript, captured by the on-device recognizer.

@@ -47,13 +47,27 @@ NSUInteger ROBLocalWakePrefixLength(NSString *transcript)
 
 BOOL ROBLocalConversationEndPhrase(NSString *transcript)
 {
+    if (!transcript.length) { return NO; }
     NSUInteger prefix = ROBLocalWakePrefixLength(transcript);
     NSString *body = prefix == NSNotFound ? transcript : [transcript substringFromIndex:prefix];
     NSArray *words = [[body.lowercaseString componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet]
         filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
     NSString *normalized = [words componentsJoinedByString:@" "];
-    return [normalized isEqual:@"stop listening"] || [normalized isEqual:@"end conversation"] ||
-        [normalized isEqual:@"end this conversation"];
+    if ([normalized isEqual:@"stop listening"] || [normalized isEqual:@"end conversation"] ||
+        [normalized isEqual:@"end this conversation"]) { return YES; }
+
+    // An explicit sleep request closes the conversation locally. Quoted or narrated words stay conversational.
+    if ([transcript rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"\"'“”‘’«»"]].location != NSNotFound) {
+        return NO;
+    }
+    static NSRegularExpression *sleepDirective;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sleepDirective = [NSRegularExpression regularExpressionWithPattern:
+            @"^(?:no )?(?:please )?(?:(?:can|could|will|would) you )?(?:please )?go to sleep(?: now)?(?: please)?$"
+            options:0 error:nil];
+    });
+    return [sleepDirective firstMatchInString:normalized options:0 range:NSMakeRange(0, normalized.length)] != nil;
 }
 
 BOOL ROBLocalSpeechContainsPriorityStop(NSString *transcript)
@@ -128,6 +142,12 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 @property (atomic, strong) SFSpeechAudioBufferRecognitionRequest *speechRequest;
 @property (atomic, weak) SFSpeechAudioBufferRecognitionRequest *lastFedLocalRequest;
 @property (atomic, assign) NSTimeInterval lastLocalBufferUptime;
+@property (atomic, assign) NSTimeInterval lastCaptureBufferUptime;
+@property (atomic, assign) NSUInteger captureGeneration;
+@property (nonatomic, strong) NSTimer *inputHealthTimer;
+@property (nonatomic, assign) NSTimeInterval inputUnhealthySince;
+@property (nonatomic, assign) NSTimeInterval nextInputRepairUptime;
+@property (nonatomic, assign) NSUInteger inputRepairAttempts;
 @property (nonatomic, strong) SFSpeechRecognitionTask *task;
 @property (nonatomic, strong) AVAudioEngine *audioEngine;
 
@@ -722,8 +742,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     }
 
     // This method is also Cerebro's public "listen again" entry point. Restore
-    // the shared microphone engine first even when Apple Dictation is disabled;
-    // Gemini Live consumes the raw buffers from this same tap.
+    // the shared microphone engine first, including after the input route changes.
     [self startAudioCapture];
 
     // The local recognizer listens through TTS only for negative interruption.
@@ -813,7 +832,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
                     if (dictationIsDisabled) {
                         // This is a persistent system preference, not a
                         // transient recognition failure. Keep the shared audio
-                        // tap alive for Gemini, but stop hammering Apple Speech
+                        // tap alive for local consumers, but stop retrying Apple Speech
                         // until Cerebro is relaunched after Dictation is enabled.
                         self.localRecognitionUnavailable = YES;
                         [self teardownSpeechRecognition];
@@ -923,6 +942,48 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     }
 }
 
+- (void)checkInputHealthAtUptime:(NSTimeInterval)now
+{
+    // Silence still produces PCM. Only sustained loss of real frames warrants rebuilding a route.
+    if (self.isShuttingDown || self.hologramRecordingOwnsMicrophone || self.localRecognitionUnavailable ||
+        self.recognizerStartInProgress || self.recognizerRestartScheduled ||
+        (self.assistantStatusInputSuppressed && !self.copilotSpeechStopOnly) ||
+        [SFSpeechRecognizer authorizationStatus] != SFSpeechRecognizerAuthorizationStatusAuthorized) {
+        self.inputUnhealthySince = 0; return;
+    }
+    BOOL tapFresh = self.microphoneTapInstalled && self.audioEngine.isRunning &&
+        self.lastCaptureBufferUptime > 0 && now - self.lastCaptureBufferUptime < 1.5;
+    if (tapFresh && [self localSpeechRequestReceivesAudio]) {
+        self.inputUnhealthySince = 0; self.nextInputRepairUptime = 0; self.inputRepairAttempts = 0; return;
+    }
+    if (self.inputUnhealthySince == 0) { self.inputUnhealthySince = now; return; }
+    if (now - self.inputUnhealthySince < 3 || now < self.nextInputRepairUptime) { return; }
+    self.inputUnhealthySince = now;
+    self.inputRepairAttempts = MIN(self.inputRepairAttempts + 1, 5U);
+    self.nextInputRepairUptime = now + MIN(30.0, 2.0 * (1U << (self.inputRepairAttempts - 1)));
+    [self.debounceSpeechInputTimer invalidate];
+    self.debounceSpeechInputTimer = nil;
+    [self teardownSpeechRecognition];
+    if ([self.delegate respondsToSelector:@selector(localMicrophoneInputWasInterrupted)]) {
+        [self.delegate localMicrophoneInputWasInterrupted];
+    }
+    if (!tapFresh) {
+        [self teardownAudioCapture];
+        self.audioEngine = nil; // Re-resolve the current Core Audio route, even when its old engine reported running.
+    }
+    [self startRecognizer];
+}
+
+- (void)monitorMicrophoneInput
+{
+    if (self.inputHealthTimer) { return; }
+    __weak typeof(self) weakSelf = self;
+    self.inputHealthTimer = [NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
+        [weakSelf checkInputHealthAtUptime:NSProcessInfo.processInfo.systemUptime];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.inputHealthTimer forMode:NSRunLoopCommonModes];
+}
+
 - (void)startAudioCapture
 {
     if (self.isShuttingDown || self.hologramRecordingOwnsMicrophone) {
@@ -932,14 +993,20 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         self.audioEngine = [[AVAudioEngine alloc] init];
     }
 
+    [self monitorMicrophoneInput];
     AVAudioInputNode *inputNode = self.audioEngine.inputNode;
     if (!self.microphoneTapInstalled) {
+        AVAudioFormat *format = [inputNode outputFormatForBus:0];
+        if (!(format.sampleRate > 0) || !format.channelCount) { return; }
+        NSUInteger generation = ++self.captureGeneration;
         __weak typeof(self) weakSelf = self;
-        [inputNode installTapOnBus:0 bufferSize:1024 format:[inputNode outputFormatForBus:0] block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+        [inputNode installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
             __strong typeof(weakSelf) self = weakSelf;
+            if (!self || generation != self.captureGeneration || buffer.frameLength == 0) { return; }
+            self.lastCaptureBufferUptime = NSProcessInfo.processInfo.systemUptime;
             SFSpeechAudioBufferRecognitionRequest *request = self.speechRequest;
             [self processCapturedMicrophoneBuffer:buffer];
-            if (request && request == self.speechRequest && buffer.frameLength > 0 &&
+            if (request && generation == self.captureGeneration && request == self.speechRequest &&
                 (!self.assistantStatusInputSuppressed || self.copilotSpeechStopOnly)) {
                 self.lastLocalBufferUptime = NSProcessInfo.processInfo.systemUptime;
                 self.lastFedLocalRequest = request;
@@ -1006,6 +1073,8 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
 - (void)teardownAudioCapture
 {
+    self.captureGeneration++;
+    self.lastCaptureBufferUptime = 0;
     if (self.audioEngine) {
         [self.audioEngine stop];
         if (self.microphoneTapInstalled) {
@@ -1017,6 +1086,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
 - (void)endRecognizer
 {
+    [self.inputHealthTimer invalidate]; self.inputHealthTimer = nil;
     // END capture and END voice Reco
     // or Apple will terminate this task after 30000ms.
     [self endCapture];
@@ -1215,13 +1285,15 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 - (BOOL)localSpeechRequestReceivesAudio
 {
     if (!self.speechRequest || self.lastFedLocalRequest != self.speechRequest) { return NO; }
-    return NSProcessInfo.processInfo.systemUptime - self.lastLocalBufferUptime < 1.5;
+    return self.lastLocalBufferUptime > 0 && NSProcessInfo.processInfo.systemUptime - self.lastLocalBufferUptime < 1.5;
 }
 
 - (NSDictionary *)copilotVoiceInputDiagnostics
 {
     return @{@"microphone_engine":@(self.audioEngine.isRunning), @"microphone_tap":@(self.microphoneTapInstalled),
              @"input_frames_recent":@([self localSpeechRequestReceivesAudio]),
+             @"tap_frames_recent":@(self.lastCaptureBufferUptime > 0 && NSProcessInfo.processInfo.systemUptime - self.lastCaptureBufferUptime < 1.5),
+             @"input_repair_attempts":@(self.inputRepairAttempts),
              @"speech_authorized":@([SFSpeechRecognizer authorizationStatus] == SFSpeechRecognizerAuthorizationStatusAuthorized),
              @"on_device_request":@(self.speechRequest.requiresOnDeviceRecognition),
              @"on_device_supported":@(self.speechRecognizer.supportsOnDeviceRecognition),
@@ -1511,6 +1583,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         return;
     }
     self.isShuttingDown = YES;
+    [self.inputHealthTimer invalidate]; self.inputHealthTimer = nil;
     void (^copilotDone)(BOOL) = self.copilotSpeechCompletion;
     self.copilotSpeechCompletion = nil;
     self.copilotSpeechStopOnly = NO;

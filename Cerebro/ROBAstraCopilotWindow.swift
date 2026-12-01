@@ -197,7 +197,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         guard pending != nil, let tool = notification.userInfo?["tool"] as? String,
               let state = notification.userInfo?["status"] as? String else { return }
         let names = ["robot_capabilities": "Robot capabilities", "loiter_control": "Base control",
-                     "arm_control": "Arm routine", "camera_control": "Camera pan", "pour_preview": "Pour preview"]
+                     "arm_control": "Arm routine", "camera_control": "Camera head", "torso_control": "Torso yaw", "arm_reach_preview": "Arm reach preview", "pour_preview": "Pour preview"]
         append("Cerebro", "\(names[tool] ?? tool) · \(state)")
     }
 

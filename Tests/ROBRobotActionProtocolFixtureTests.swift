@@ -590,6 +590,10 @@ struct ROBRobotActionProtocolFixtureTests {
         try expect(command("start")["status"] as? String == "rejected", "Generic tool started a new session")
         let startTime = Date()
         coordinator.now = { startTime }
+        for (duration, radius) in [(0, 1.0), (31, 1.0), (3, 0.1), (3, 2.0), (3, Double.nan)] {
+            try expect(coordinator.startSpokenCopilotRoam(durationSeconds: duration, radiusMeters: radius)["status"] as? String == "rejected" &&
+                       !coordinator.active, "An invalid model-selected scope opened a roam")
+        }
         let local = coordinator.startSpokenCopilotRoam()
         try expect(local["status"] as? String == "accepted" && local["duration_seconds"] as? Int == 30 &&
                    local["zone_radius_m"] as? Int == 1 && local["maximum_speed_scale"] as? Double == 0.10 &&
@@ -607,7 +611,9 @@ struct ROBRobotActionProtocolFixtureTests {
                    "Local session survived expiry or published a fictitious controller status")
         coordinator.now = Date.init
         try scan(); try scan()
-        try expect(coordinator.startSpokenCopilotRoam()["status"] as? String == "accepted", "Fresh scans did not start a new attended roam")
+        let shortened = coordinator.startSpokenCopilotRoam(durationSeconds: 4, radiusMeters: 0.4)
+        try expect(shortened["status"] as? String == "accepted" && shortened["duration_seconds"] as? Int == 4 &&
+                   shortened["zone_radius_m"] as? Double == 0.4, "The planner lost the reviewed duration or radius")
         source = UUID()
         try scan()
         try expect(!coordinator.active, "A replacement lidar reset the radius origin during local roam")

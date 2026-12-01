@@ -425,6 +425,32 @@ final class ROBArmRoutineVision {
         precondition(total < 21 && total > 20)
         print("Renditions: stable bounded lift mapping, discontinuity/staleness rejection, stored-clip validation and timing passed")
     }
+    @MainActor static func testCopilotReachPreview() async {
+        let gateway = ROBAmberGatewayClient.shared, coordinator = ROBArmRoutineCoordinator.shared
+        func preview(_ arm: String, _ forward: Double, _ left: Double) async -> NSDictionary {
+            await withCheckedContinuation { continuation in
+                coordinator.previewReach(arm: arm, forwardCM: forward, leftCM: left, upCM: 0) { continuation.resume(returning: $0) }
+            }
+        }
+        let before = gateway.commands
+        for side in ["left", "right"] {
+            gateway.ready = false
+            let saved = await preview(side, 1, 0)
+            precondition(saved["status"] as? String == "simulated" && saved["baseline"] as? String == "saved_model_reference")
+            let model = try! ROBGhostRobotModel(directory: Bundle.main.url(forResource: "ShadowPlanner", withExtension: nil)!, physicalSide: side)
+            gateway.q[side == "left" ? "right" : "left"] = model.armUprightPrior
+            gateway.ready = true
+            let current = await preview(side, 1, 0)
+            precondition(current["baseline"] as? String == "fresh_arm_encoders_and_model_body_reference")
+            precondition(current["position_ik_solution"] as? Bool == true && (current["endpoint_error_cm"] as? Double ?? 20) <= 1.2)
+            precondition(current["motor_output"] as? Bool == false && current["execution_available"] as? Bool == false)
+        }
+        let outside = await preview("left", 8, 8), malformed = await preview("right", .nan, 0)
+        precondition(outside["status"] as? String == "rejected" && malformed["status"] as? String == "rejected")
+        precondition(gateway.commands == before)
+        print("Both physical-arm IK previews passed for saved and current-encoder baselines, displacement bounds and zero gateway writes.")
+    }
+
     @MainActor static func test() async {
         testRenditions()
         let r = ROBArmRoutineCoordinator.shared, g = ROBAmberGatewayClient.shared, v = ROBArmRoutineVision.shared
@@ -679,6 +705,9 @@ final class ROBArmRoutineVision {
     static func main() {
         setbuf(stdout, nil)
         Task { @MainActor in
+            if CommandLine.arguments.last == "copilot-reach-preview" {
+                await testCopilotReachPreview(); exit(0)
+            }
             if CommandLine.arguments.last == "torso-ready-preparation" {
                 do { try await testTorsoReady(); exit(0) }
                 catch { fatalError(error.localizedDescription) }

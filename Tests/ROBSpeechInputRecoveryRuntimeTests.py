@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Exercise the shipping microphone watchdog on a synthetic clock with no audio device."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def method(source, signature):
+    start = source.index(signature + "\n{")
+    end = source.index("{", start) + 1
+    depth = 1
+    while depth:
+        depth += (source[end] == "{") - (source[end] == "}")
+        end += 1
+    return source[start:end]
+
+
+speech = (ROOT / "Cerebro/ROBSpeechBox.m").read_text()
+controller = (ROOT / "Cerebro/ROBMainViewController.mm").read_text()
+tap = method(speech, "- (void)startAudioCapture")
+assert "generation != self.captureGeneration || buffer.frameLength == 0" in tap
+assert "generation == self.captureGeneration && request == self.speechRequest" in tap
+assert "self.captureGeneration++" in method(speech, "- (void)teardownAudioCapture")
+assert "self.recognitionGeneration += 1" in method(speech, "- (void)teardownSpeechRecognition")
+assert "self.inputHealthTimer invalidate" in method(speech, "- (void)endRecognizer")
+
+fixture = r'''
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#import <dlfcn.h>
+
+#import <Speech/SFSpeechRecognizer.h>
+static SFSpeechRecognizerAuthorizationStatus authorization = SFSpeechRecognizerAuthorizationStatusAuthorized;
+@interface FixtureSpeechProvider:NSObject
++ (SFSpeechRecognizerAuthorizationStatus)authorizationStatus;
+@end
+@implementation FixtureSpeechProvider
++ (SFSpeechRecognizerAuthorizationStatus)authorizationStatus { return authorization; }
+@end
+@interface FakeEngine:NSObject
+@property BOOL isRunning;
+@end
+@implementation FakeEngine @end
+@interface Sink:NSObject
+@property NSUInteger interruptions;
+- (void)localMicrophoneInputWasInterrupted;
+@end
+@implementation Sink
+- (void)localMicrophoneInputWasInterrupted { self.interruptions++; }
+@end
+@interface Box:NSObject
+@property BOOL isShuttingDown, hologramRecordingOwnsMicrophone, localRecognitionUnavailable;
+@property BOOL recognizerStartInProgress, recognizerRestartScheduled, assistantStatusInputSuppressed, copilotSpeechStopOnly;
+@property BOOL microphoneTapInstalled, currentRequestFed;
+@property NSUInteger inputRepairAttempts, speechTears, audioTears, starts;
+@property NSTimeInterval lastCaptureBufferUptime, inputUnhealthySince, nextInputRepairUptime;
+@property (strong) NSObject *speechRequest;
+@property (strong) FakeEngine *audioEngine;
+@property (strong) Sink *delegate;
+@property (strong) NSTimer *debounceSpeechInputTimer;
+@end
+@implementation Box
+- (instancetype)init {
+    if ((self=[super init])) {
+        self.audioEngine=[FakeEngine new]; self.audioEngine.isRunning=YES;
+        self.microphoneTapInstalled=YES; self.speechRequest=[NSObject new]; self.delegate=[Sink new];
+    }
+    return self;
+}
+- (BOOL)localSpeechRequestReceivesAudio { return self.speechRequest && self.currentRequestFed; }
+- (void)teardownSpeechRecognition { self.speechTears++; self.speechRequest=nil; self.currentRequestFed=NO; }
+- (void)teardownAudioCapture { self.audioTears++; self.microphoneTapInstalled=NO; self.lastCaptureBufferUptime=0; }
+- (void)startRecognizer { self.starts++; self.speechRequest=[NSObject new]; }
+__WATCHDOG__
+@end
+
+@interface FixtureTorso:NSObject
+@property BOOL hasReviewedTurn;
++ (instancetype)shared;
+@end
+@implementation FixtureTorso
++ (instancetype)shared { static FixtureTorso *stub; if (!stub) stub=[FixtureTorso new]; return stub; }
+@end
+@interface Owner:NSObject
+@property BOOL hasSpokenRoam;
+@end
+@implementation Owner @end
+@interface Main:NSObject
+@property (strong) id copilotReviewToken,copilotCameraSession;
+@property (copy) NSString *localArmRoutineCallID;
+@property (strong) Owner *autonomyCoordinator;
+@property NSUInteger cancellations,holds,armHolds;
+@end
+@implementation Main
+- (void)finishCopilotReview:(id)token status:(NSString *)status detail:(NSString *)detail {
+    if (token == self.copilotReviewToken && [status isEqual:@"cancelled"]) {
+        self.cancellations++; self.copilotReviewToken=nil;
+    }
+}
+- (void)applyPrioritySoftwareStopWithReason:(NSString *)reason { self.holds++; }
+- (void)performOperatorPriorityStopWithReason:(NSString *)reason { self.armHolds++; }
+__INTERRUPT__
+@end
+
+static void check(BOOL result, NSString *failure) {
+    if (!result) { NSLog(@"FAIL %@", failure); exit(1); }
+}
+static void tick(Box *box, int t, BOOL pcm) {
+    if (pcm) box.lastCaptureBufferUptime=t;
+    [box checkInputHealthAtUptime:t];
+}
+static void useImplementation(Method fixture, Method production, BOOL substituteFixture) {
+    check(fixture && production, @"Missing selector in supplied Cerebro binary");
+    if (substituteFixture) method_setImplementation(production, method_getImplementation(fixture));
+    else method_setImplementation(fixture, method_getImplementation(production));
+}
+int main(int argc, char **argv) { @autoreleasepool {
+    if (argc == 2) {
+        check(dlopen(argv[1], RTLD_NOW | RTLD_LOCAL) != NULL, @"Unable to load app binary");
+        Class speech = NSClassFromString(@"ROBSpeechBox");
+        Class main = NSClassFromString(@"ROBMainViewController");
+        Class torso = NSClassFromString(@"Cerebro.ROBTorsoControlCenter") ?: NSClassFromString(@"ROBTorsoControlCenter");
+        useImplementation(class_getClassMethod([FixtureSpeechProvider class], @selector(authorizationStatus)),
+            class_getClassMethod(NSClassFromString(@"SFSpeechRecognizer"), @selector(authorizationStatus)), YES);
+        useImplementation(class_getClassMethod([FixtureTorso class], @selector(shared)),
+            class_getClassMethod(torso, @selector(shared)), YES);
+        // All receivers are inert. Only replace the two fixture entry points with the shipping IMPs.
+        useImplementation(class_getInstanceMethod([Box class], @selector(checkInputHealthAtUptime:)),
+            class_getInstanceMethod(speech, @selector(checkInputHealthAtUptime:)), NO);
+        useImplementation(class_getInstanceMethod([Main class], @selector(localMicrophoneInputWasInterrupted)),
+            class_getInstanceMethod(main, @selector(localMicrophoneInputWasInterrupted)), NO);
+    }
+    Box *quiet=[Box new]; quiet.currentRequestFed=YES;
+    for (int i=1;i<=90;i++) tick(quiet,i,YES);
+    check(quiet.starts==0,@"Silence producing PCM restarted healthy speech");
+    Box *stall=[Box new]; stall.currentRequestFed=YES; FakeEngine *prior=stall.audioEngine;
+    tick(stall,10,YES); tick(stall,12,NO); tick(stall,14,NO);
+    check(!stall.starts,@"Transient loss restarted the route");
+    tick(stall,15,NO);
+    check(stall.audioTears==1 && stall.speechTears==1 && !stall.audioEngine && prior.isRunning &&
+          stall.starts==1 && stall.delegate.interruptions==1,@"Stale running capture route was not rebuilt");
+    for (int i=16;i<=80;i++) tick(stall,i,NO);
+    check(stall.starts==6 && stall.nextInputRepairUptime==106 && stall.inputRepairAttempts==5,
+          @"Persistent dead route did not back off to a 30 second retry");
+    stall.audioEngine=[FakeEngine new]; stall.audioEngine.isRunning=YES; stall.microphoneTapInstalled=YES;
+    stall.currentRequestFed=YES; tick(stall,81,YES);
+    check(!stall.inputRepairAttempts && !stall.nextInputRepairUptime && !stall.inputUnhealthySince,
+          @"Healthy frame delivery did not reset retry state");
+    for (NSNumber *missingRequest in @[@YES,@NO]) {
+        Box *feed=[Box new]; FakeEngine *engine=feed.audioEngine;
+        if (missingRequest.boolValue) feed.speechRequest=nil;
+        for (int i=20;i<24;i++) tick(feed,i,YES);
+        check(feed.audioEngine==engine && !feed.audioTears && feed.starts==1 &&
+              feed.speechTears==1 && feed.delegate.interruptions==1,@"Healthy PCM with stale or absent ASR did not restart ASR alone");
+    }
+    Box *brief=[Box new]; tick(brief,30,NO); tick(brief,31,NO);
+    brief.currentRequestFed=YES; tick(brief,32,YES);
+    check(!brief.starts && !brief.inputUnhealthySince,@"Transient interruption restarted a recovered route");
+    for (NSString *flag in @[@"isShuttingDown",@"hologramRecordingOwnsMicrophone",@"localRecognitionUnavailable",
+                             @"recognizerStartInProgress",@"recognizerRestartScheduled",@"assistantStatusInputSuppressed"]) {
+        Box *paused=[Box new]; [paused setValue:@YES forKey:flag]; tick(paused,40,NO); tick(paused,60,NO);
+        check(!paused.starts && !paused.inputUnhealthySince,flag);
+    }
+    authorization=SFSpeechRecognizerAuthorizationStatusDenied; Box *denied=[Box new]; tick(denied,40,NO); tick(denied,80,NO);
+    check(!denied.starts,@"Unauthorized input was opened"); authorization=SFSpeechRecognizerAuthorizationStatusAuthorized;
+    Box *review=[Box new]; review.assistantStatusInputSuppressed=YES; review.copilotSpeechStopOnly=YES;
+    tick(review,50,NO); tick(review,53,NO);
+    check(review.starts==1 && review.copilotSpeechStopOnly && review.assistantStatusInputSuppressed,
+          @"Repair failed or broadened the priority-Stop lane");
+    Main *m=[Main new]; m.autonomyCoordinator=[Owner new]; [m localMicrophoneInputWasInterrupted];
+    check(!m.holds && !m.cancellations,@"Idle mic recovery commanded hardware");
+    m.copilotReviewToken=[NSObject new]; [m localMicrophoneInputWasInterrupted];
+    check(m.cancellations==1 && !m.copilotReviewToken && !m.holds,@"A voice challenge survived interruption");
+    m.copilotCameraSession=[NSObject new]; [m localMicrophoneInputWasInterrupted]; m.copilotCameraSession=nil;
+    m.localArmRoutineCallID=@"astra:fixture"; [m localMicrophoneInputWasInterrupted]; m.localArmRoutineCallID=nil;
+    [FixtureTorso shared].hasReviewedTurn=YES; [m localMicrophoneInputWasInterrupted]; [FixtureTorso shared].hasReviewedTurn=NO;
+    m.autonomyCoordinator.hasSpokenRoam=YES; [m localMicrophoneInputWasInterrupted];
+    check(m.holds==3 && m.armHolds==1,@"A speech-supervised body action survived a confirmed microphone outage");
+    puts("PASS synthetic microphone recovery: silent PCM, transient loss, dead running tap, missing or stale ASR, retry backoff, permission/lifecycle gates, Stop-only lane, cancelled challenge, four supervised body holds. No microphone or hardware was opened.");
+} }
+'''
+fixture = fixture.replace("__WATCHDOG__", method(speech, "- (void)checkInputHealthAtUptime:(NSTimeInterval)now")
+                          .replace("[SFSpeechRecognizer ", "[FixtureSpeechProvider "))
+fixture = fixture.replace("__INTERRUPT__", method(controller, "- (void)localMicrophoneInputWasInterrupted")
+                          .replace("[ROBTorsoControlCenter ", "[FixtureTorso "))
+with tempfile.TemporaryDirectory(prefix="rob-speech-recovery-") as temp:
+    path = Path(temp)
+    (path / "fixture.m").write_text(fixture)
+    subprocess.run(["xcrun", "clang", "-fobjc-arc", "-fblocks", "-framework", "Foundation",
+                    str(path / "fixture.m"), "-o", str(path / "fixture")], check=True)
+    subprocess.run([str(path / "fixture"), *sys.argv[1:]], check=True)

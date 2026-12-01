@@ -66,7 +66,7 @@ struct ROBTableRelayInitialEmptyEvidence {
 /// measured result. No desktop alert, persisted grant, or per-waypoint prompt.
 /// Commands for which the native foreground voice review can grant one operation.
 enum ROBSpokenCopilotArmCommand: String {
-    case grab, search = "left_search_workspace", recycle = "left_recycle_can", pickup = "right_pickup_can"
+    case prepare, grab, search = "left_search_workspace", recycle = "left_recycle_can", rightRecycle = "right_recycle_can", pickup = "right_pickup_can"
 }
 
 @objcMembers final class ROBControllerArmApproval: NSObject {
@@ -1008,9 +1008,10 @@ enum ROBSpokenCopilotArmCommand: String {
         guard localRecyclingApproval == nil, tableRelayApproval == nil else {
             completion(["status": "busy", "detail": "A prepared local arm job already owns approval."]); return
         }
-        let arm = command == .grab || command == .pickup ? "both" : "left"
-        request(action: "arm_operation", arguments: ["operation": command == .grab ? "grab" : "manual",
-                "arm": arm, "summary": summary], summary: summary, executionLimit: command == .grab ? 120 : 600,
+        let paired = command == .grab || command == .prepare
+        let arm = command == .rightRecycle ? "right" : (paired || command == .pickup ? "both" : "left")
+        request(action: "arm_operation", arguments: ["operation": paired ? command.rawValue : "manual",
+                "arm": arm, "summary": summary], summary: summary, executionLimit: paired ? 120 : 600,
                 reviewedCopilot: command, execute: execute, cancel: cancel, completion: completion)
     }
 

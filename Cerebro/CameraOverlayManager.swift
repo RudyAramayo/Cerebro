@@ -129,6 +129,8 @@ import AVFoundation
     private let visionAdmissionLock = NSLock()
     private var visionAnalysisInFlight = false
     private var lastVisionProcessingUpdate: CFTimeInterval = 0
+    private var lastRoomSample: CFTimeInterval = 0
+    private let isFrontCamera: Bool
     
     private func humanBodyPoseRequest(frameUptime: TimeInterval) -> VNDetectHumanBodyPoseRequest {
         VNDetectHumanBodyPoseRequest { [weak self] request, error in
@@ -159,6 +161,7 @@ import AVFoundation
     }()
     
     init(attachingTo parentView: NSView, role: CameraRole = .face, customPoseView: PoseDrawingView? = nil, customDepthOverlayView: NSImageView? = nil) {
+        self.isFrontCamera = role == .face
         let resolvedPoseView = customPoseView ?? PoseDrawingView()
         resolvedPoseView.role = role
         self.poseView = resolvedPoseView
@@ -216,28 +219,39 @@ import AVFoundation
             }
         }
         
-        // 2. Process 2D human pose if enabled
-        guard poseEnabled, processingFPS > 0 else {
+        // Passive attention shares the front-camera inference pass. It never activates
+        // an overlay, legacy tracking callback, person-follow session or a camera.
+        let renderPose = poseEnabled && processingFPS > 0
+        if !renderPose {
             DispatchQueue.main.async { [weak self] in
                 self?.poseView.bodyPose_observations = []
                 self?.poseView.humanHandPose_observations = []
                 self?.poseView.needsDisplay = true
             }
-            return
         }
-        
-        let visionProcessingTime = CACurrentMediaTime()
-        guard visionProcessingTime - lastVisionProcessingUpdate >= 1 / processingFPS else { return }
-        lastVisionProcessingUpdate = visionProcessingTime
-        
+        guard processingFPS > 0, renderPose || isFrontCamera else { return }
+        let now = CACurrentMediaTime()
+        let cadence = renderPose ? processingFPS : min(2, processingFPS)
+        guard now - lastVisionProcessingUpdate >= 1 / cadence else { return }
+
         visionAdmissionLock.lock()
         guard !visionAnalysisInFlight else { visionAdmissionLock.unlock(); return }
         visionAnalysisInFlight = true
         visionAdmissionLock.unlock()
-        
-        // Preserve sensor age through inference and main-queue delivery.
-        let age = sensorTimeMilliseconds.map { Date().timeIntervalSince1970 - $0 / 1000 } ?? 0
-        let frameUptime = ProcessInfo.processInfo.systemUptime - age
+        lastVisionProcessingUpdate = now
+
+        let age: TimeInterval
+        if let sensorTimeMilliseconds {
+            age = Date().timeIntervalSince1970 - sensorTimeMilliseconds / 1000
+        } else {
+            // The RGB fallback uses the AVFoundation host-clock sample PTS.
+            age = CMClockGetTime(CMClockGetHostTimeClock()).seconds - CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+        }
+        let timestamp = ProcessInfo.processInfo.systemUptime - age
+        let sampleRoom = isFrontCamera && (0...1.25).contains(age) && now - lastRoomSample >= 0.45
+        if sampleRoom { lastRoomSample = now }
+        // Existing overlays also support capture sources that do not report a usable host timestamp.
+        let overlayTime = sensorTimeMilliseconds == nil ? ProcessInfo.processInfo.systemUptime : timestamp
         visionAnalysisQueue.async { [weak self] in
             guard let self else { return }
             defer {
@@ -245,13 +259,26 @@ import AVFoundation
                 self.visionAnalysisInFlight = false
                 self.visionAdmissionLock.unlock()
             }
-            
-            let imageRequestHandler = VNImageRequestHandler(cmSampleBuffer: sampleBuffer, options: [:])
-            var requests: [VNRequest] = []
-            requests.append(self.humanBodyPoseRequest(frameUptime: frameUptime))
-            requests.append(self.humanHandPoseRequest)
-            
-            try? imageRequestHandler.perform(requests)
+            guard renderPose || sampleRoom else { return }
+            let handler = VNImageRequestHandler(cmSampleBuffer: sampleBuffer, options: [:])
+            let bodies = renderPose ? self.humanBodyPoseRequest(frameUptime: overlayTime) : VNDetectHumanBodyPoseRequest()
+            let detail = sampleRoom ? VNGenerateAttentionBasedSaliencyImageRequest() : nil
+            var requests: [VNRequest] = [bodies]
+            if renderPose { requests.append(self.humanHandPoseRequest) }
+            do {
+                try handler.perform(requests)
+                guard sampleRoom, let observations = bodies.results else { return }
+                if observations.isEmpty, let detail { try? handler.perform([detail]) }
+                let head = observations.count == 1 ? ROBPersonTrackingObservation.make(
+                    from: observations[0], source: "main-camera-pose", capturedAtUptime: timestamp) : nil
+                let headX = head?.hasHeadLandmarks == true && (head?.confidence ?? 0) >= 0.45 ? head?.headX : nil
+                let region = detail?.results?.first?.salientObjects?.max { $0.confidence < $1.confidence }
+                let interestX = region.flatMap { $0.confidence >= 0.45 ? Double($0.boundingBox.midX) : nil }
+                ROBCopilotRoomAttention.record(captured: timestamp, people: observations.count, headX: headX, interestX: interestX)
+            } catch {
+                // A failed request is unknown, never a verified empty view.
+                if sampleRoom { ROBCopilotRoomAttention.invalidate() }
+            }
         }
     }
 }

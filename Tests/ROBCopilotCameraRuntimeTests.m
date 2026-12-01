@@ -17,14 +17,31 @@
 @property NSUInteger revision;
 @property NSTimeInterval neckCommandReadyAtUptime;
 @property BOOL connected;
+@property BOOL calibration;
+@property NSInteger lower, upper, minimumUpper;
 @property (strong) NSMutableArray *writes;
 @end
 @implementation CameraStandIn
 - (NSDictionary *)reviewedCameraPanState {
     BOOL settling = self.connected && self.neckCommandReadyAtUptime > NSProcessInfo.processInfo.systemUptime;
     return @{@"status":self.connected && !settling ? @"ready" : @"blocked", @"detail":self.connected ? @"Fixture" : @"Disconnected",
-             @"settling":@(settling), @"pan":@(self.pan), @"lower":@7014, @"upper":@6906, @"revision":@(self.revision),
+             @"settling":@(settling), @"pan":@(self.pan), @"lower":@(self.lower), @"upper":@(self.upper), @"revision":@(self.revision),
+             @"calibration_confirmed":@(self.calibration), @"framing_limits":@[@6000,@4375,@7675,@(self.minimumUpper),@7790],
              @"min_pan":@5500, @"max_pan":@(self.maxPan), @"targets_per_degree":@33.3333333333, @"measured_motion":@NO};
+}
+- (BOOL)prepareNeckForArmInteraction {
+    if (self.lower == 6011 && self.upper == 6306) return YES;
+    self.lower = 6011; self.upper = 6306; self.pan = 6000; self.revision++;
+    self.neckCommandReadyAtUptime = NSProcessInfo.processInfo.systemUptime + 0.02;
+    [self.writes addObject:@"hands"];
+    return NO;
+}
+- (BOOL)prepareNeckForArmInspection {
+    if (self.lower == 6011 && self.upper == 5650) return YES;
+    self.lower = 6011; self.upper = 5650; self.pan = 6000; self.revision++;
+    self.neckCommandReadyAtUptime = NSProcessInfo.processInfo.systemUptime + 0.02;
+    [self.writes addObject:@"work_surface"];
+    return NO;
 }
 - (BOOL)requestReviewedCameraPanTarget:(NSInteger)target expectedState:(NSDictionary *)expected {
     if (![expected isEqual:self.reviewedCameraPanState] || ![expected[@"status"] isEqual:@"ready"]) return NO;
@@ -45,13 +62,15 @@ static NSString *action, *ownerBlock;
 static void (^grant)(void);
 static NSDictionary *receipt;
 static int replies;
+static NSDictionary *syntheticScene;
+static double attentionOffset, frameTime;
 static void check(BOOL ok, NSString *message) {
     if (!ok) { fprintf(stderr, "FAILED %s\n", message.UTF8String); exit(1); }
 }
 static CameraStandIn *reset(id controller) {
     grant = nil; receipt = nil; replies = 0; ownerBlock = nil; action = nil;
     CameraStandIn *serial = [CameraStandIn new];
-    serial.pan = 6000; serial.maxPan = 6070; serial.connected = YES;
+    serial.pan = 6000; serial.lower = 7014; serial.upper = 6906; serial.minimumUpper = 4300; serial.maxPan = 6070; serial.connected = YES;
     serial.writes = [NSMutableArray array];
     [controller setValue:serial forKey:@"serialBox"];
     return serial;
@@ -81,6 +100,44 @@ int main(int argc, char **argv) { @autoreleasepool {
     request(controller, @{@"command":@"status"});
     check([receipt[@"status"] isEqual:@"ready"] && [receipt[@"front_image_ready"] isEqual:@NO] &&
         ![receipt[@"single_fresh_person"] boolValue] && !serial.writes.count, @"head ready while front image unavailable");
+    NSArray *range = receipt[@"pan_offset_range_degrees"];
+    check(fabs([range[0] doubleValue] + 15.0) < .01 && fabs([range[1] doubleValue] - 2.1) < .01 &&
+          [receipt[@"neck_framing"][@"detail"] containsString:@"confirmed neck calibration"], @"live range and tilt eligibility");
+    for (id bad in @[@[], @[@YES], @[@"5"], @[@361], @[@(NAN)], @[@1,@2,@3,@4,@5]]) {
+        request(controller, @{@"command":@"orient", @"pan_offsets_degrees":bad});
+        check([receipt[@"status"] isEqual:@"rejected"] && !grant && !serial.writes.count, @"invalid model waypoint");
+    }
+    serial = reset(controller);
+    request(controller, @{@"command":@"orient", @"pan_offsets_degrees":@[@180,@25,@(-7.5),@0]});
+    check(!serial.writes.count && [action containsString:@"2.1 degrees left, then 7.5 degrees right, then back"], @"duplicate clipped target omitted; achievable direction reviewed");
+    grant(); tick(.42);
+    check(([serial.writes isEqual:@[@6070,@5750,@6000]]) && [receipt[@"clipped_to_envelope"] boolValue] &&
+          [receipt[@"status"] isEqual:@"commanded"], @"dynamic arbitrary path and clipping receipt");
+    serial = reset(controller);
+    request(controller, @{@"command":@"orient", @"pan_offsets_degrees":@[@0]});
+    check([receipt[@"status"] isEqual:@"completed"] && !grant && !serial.writes.count, @"zero offset is already satisfied");
+    request(controller, @{@"command":@"frame", @"viewpoint":@"hands"});
+    check([receipt[@"status"] isEqual:@"blocked"] && !grant && !serial.writes.count, @"unconfirmed framing calibration");
+    serial = reset(controller); serial.calibration = YES; serial.minimumUpper = 6000;
+    request(controller, @{@"command":@"status"});
+    check(([receipt[@"neck_framing"][@"viewpoints"] isEqual:@[@"hands"]]) &&
+          receipt[@"neck_framing"][@"blocked_viewpoints"][@"work_surface"], @"viewpoint eligibility respects individual saved limits");
+    for (NSString *view in @[@"hands", @"work_surface"]) {
+        serial = reset(controller); serial.calibration = YES;
+        request(controller, @{@"command":@"frame", @"viewpoint":view});
+        check(!serial.writes.count && [action containsString:@"upper camera"], @"framing reviewed before output");
+        grant(); tick(.35);
+        check(([serial.writes isEqual:@[view]]) && [receipt[@"status"] isEqual:@"commanded"] &&
+            [receipt[@"command_stages_sent"] integerValue] == 1 && ![receipt[@"measured_motion"] boolValue],
+            @"framing uses native upright stage and viewpoint");
+    }
+    serial = reset(controller); serial.calibration = YES;
+    request(controller, @{@"command":@"frame", @"viewpoint":@"hands"}); serial.calibration = NO; grant();
+    check([receipt[@"status"] isEqual:@"blocked"] && !serial.writes.count, @"framing calibration changed during review");
+    serial = reset(controller);
+    request(controller, @{@"command":@"attention"});
+    check([receipt[@"status"] isEqual:@"blocked"] && !grant && !serial.writes.count, @"missing local scene blocks automatic eye movement");
+    serial = reset(controller);
     request(controller, @{@"command":@"pan_left", @"angle":@90});
     check([receipt[@"status"] isEqual:@"rejected"] && !grant, @"invalid motion never enters review");
     serial = reset(controller);
@@ -118,6 +175,52 @@ int main(int argc, char **argv) { @autoreleasepool {
     serial = reset(controller); pose(controller,.5,.01); request(controller,@{@"command":@"track_person"}); grant();
     for (int i=0; i<42; i++) { pose(controller,.5,0); tick(.2); }
     check(!serial.writes.count && [receipt[@"status"] isEqual:@"completed"] && replies == 1, @"centered person, eight-second expiry, no output");
-    puts("Built camera control passed: readiness, clipped sweep, glance, review, cancellation, relay veto, live pose corrections, loss and expiry. Isolated stand-ins only.");
+    // Use clocked local observations and the actual camera executor. The separate
+    // room-attention policy tests exercise the Vision-derived decision itself.
+    Class attentionClass = NSClassFromString(@"ROBCopilotRoomAttention");
+    Method status = class_getClassMethod(attentionClass, NSSelectorFromString(@"sceneStatus"));
+    Method plan = class_getInstanceMethod(attentionClass, NSSelectorFromString(@"nextPanAt:since:current:leftLimit:rightLimit:"));
+    check(status && plan, @"loaded production attention interface");
+    method_setImplementation(status, imp_implementationWithBlock(^NSDictionary *(id receiver) { return syntheticScene; }));
+    method_setImplementation(plan, imp_implementationWithBlock(^NSNumber *(id receiver, double now, double since, double current, double left, double right) {
+        return frameTime > since && now >= frameTime ? @(attentionOffset) : nil;
+    }));
+    serial = reset(controller); serial.maxPan = 6500;
+    syntheticScene = @{@"available":@YES, @"observation":@"room_detail"};
+    frameTime = NSProcessInfo.processInfo.systemUptime; attentionOffset = 5;
+    request(controller, @{@"command":@"attention"});
+    check(!serial.writes.count && [action containsString:@"forty-five seconds"] && [action containsString:@"8.0 degrees"], @"bounded attention review");
+    grant();
+    check(!serial.writes.count && replies == 1 && [receipt[@"status"] isEqual:@"active"],
+        @"active receipt releases original turn without a pre-grant frame");
+    double remaining = [receipt[@"room_attention"][@"remaining_seconds"] doubleValue];
+    check(remaining > 44 && remaining <= 45, @"original finite attention interval");
+    request(controller, @{@"command":@"attention"});
+    check(replies == 2 && [receipt[@"room_attention"][@"remaining_seconds"] doubleValue] <= remaining, @"repeat does not renew the interval");
+    request(controller, @{@"command":@"status"});
+    check([receipt[@"status"] isEqual:@"ready"] && [receipt[@"room_attention"][@"active"] boolValue],
+        @"a ready preemptible head can accept an explicit next motion");
+    frameTime = NSProcessInfo.processInfo.systemUptime; tick(.15);
+    check(serial.writes.count == 1 && [serial.writes.firstObject intValue] == 6167, @"frame-driven camera correction");
+    syntheticScene = @{@"available":@NO, @"observation":@"stale"}; tick(.15);
+    check(replies == 3 && serial.writes.count == 1, @"no second completion on the original turn");
+    request(controller, @{@"command":@"status"});
+    check(![receipt[@"room_attention"][@"active"] boolValue] &&
+        [receipt[@"room_attention"][@"last_outcome"][@"status"] isEqual:@"blocked"], @"status retains scene-loss outcome");
+    serial = reset(controller);
+    syntheticScene = @{@"available":@YES, @"observation":@"one_head"}; frameTime = 0;
+    request(controller, @{@"command":@"attention"}); grant();
+    ownerBlock = @"Another controller took ownership."; frameTime = NSProcessInfo.processInfo.systemUptime;
+    tick(.15);
+    request(controller, @{@"command":@"status"});
+    check(!serial.writes.count && ![receipt[@"room_attention"][@"active"] boolValue] &&
+        [receipt[@"room_attention"][@"last_outcome"][@"status"] isEqual:@"blocked"], @"attention revokes before writing after ownership change");
+    serial = reset(controller); frameTime = 0;
+    request(controller, @{@"command":@"attention"}); grant();
+    [[controller valueForKey:@"copilotCameraSession"] setValue:@(NSProcessInfo.processInfo.systemUptime - 1) forKey:@"deadline"];
+    tick(.16); request(controller, @{@"command":@"status"});
+    check(![receipt[@"room_attention"][@"active"] boolValue] &&
+        [receipt[@"room_attention"][@"last_outcome"][@"status"] isEqual:@"completed"], @"background attention expires independently");
+    puts("Built camera control passed: dynamic degree paths and clipping, native framing calibration and posture checks, passive observation availability, readiness, review, cancellation, relay veto, fresh corrections, loss and expiry. Isolated stand-ins only.");
     fflush(stdout); _Exit(0);
 } }

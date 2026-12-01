@@ -1,4 +1,5 @@
 import AppKit
+import simd
 
 enum ROBArmRoutineError: LocalizedError {
     case blocked(String)
@@ -251,6 +252,63 @@ enum ROBArmRoutineError: LocalizedError {
         return nil
     }
 
+    var copilotPersonClearance: Bool { vision.fresh && vision.handsClear }
+
+    func copilotArmInventory() -> NSDictionary {
+        var result = [String: Any]()
+        for side in ["left", "right"] {
+            let key = side == "left" ? "right" : "left"
+            let sample = gateway.telemetry(forArm: key)
+            let fresh = gateway.isReady() && (sample?.sequence ?? 0) > 0 &&
+                (sample?.effectiveSampleAgeMilliseconds ?? .infinity) <= ROBArmFeedbackTiming.maximumAgeMilliseconds &&
+                (sample?.positionsRadians.count ?? 0) == 7
+            result[side] = ["fresh_joint_feedback": fresh, "joints": 7, "gripper": true,
+                "real_motion": side == "left" ? ["prepare (paired)", "grab (paired)", "left_recycle_can"] :
+                    ["prepare (paired)", "grab (paired)", "right_pickup_can", "right_recycle_can"],
+                "requires_task_preflight": true, "freeform_reach": "arm_reach_preview only"]
+        }
+        return result as NSDictionary
+    }
+
+    @objc(previewReachForArm:forwardCM:leftCM:upCM:completion:)
+    func previewReach(arm: String, forwardCM: Double, leftCM: Double, upCM: Double,
+                      completion: @escaping (NSDictionary) -> Void) {
+        let offset = SIMD3(forwardCM, leftCM, upCM)
+        let length = simd_length(offset)
+        guard ["left", "right"].contains(arm), length.isFinite, length > 0, length <= 10 else {
+            completion(["status": "rejected", "detail": "Choose a physical arm and a nonzero displacement of up to ten centimeters."]); return
+        }
+        guard let directory = Bundle.main.url(forResource: "ShadowPlanner", withExtension: nil) else {
+            completion(["status": "unavailable", "motor_output": false, "detail": "The arm geometry is unavailable."]); return
+        }
+        let wire = arm == "left" ? "right" : "left"
+        let sample = gateway.isReady() ? gateway.telemetry(forArm: wire) : nil
+        let joints = sample?.positionsRadians.map(\.doubleValue) ?? []
+        let live = (sample?.sequence ?? 0) > 0 && (sample?.effectiveSampleAgeMilliseconds ?? .infinity) <= ROBArmFeedbackTiming.maximumAgeMilliseconds &&
+            joints.count == 7 && joints.allSatisfy(\.isFinite)
+        // Freeze the input on the owner queue. Geometry loading and numerical IK must not stall motion watchdogs.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let receipt: NSDictionary
+            do {
+                let model = try ROBGhostRobotModel(directory: directory, physicalSide: arm)
+                let start = live ? model.positions(vendorLeft: joints) : model.reference
+                guard let tip = model.toolPosition(start) else { throw ROBArmRoutineError.blocked("The modeled tool origin is unavailable.") }
+                let target = tip + offset / 100
+                let endpoint = model.solveLeft(target: target, from: start).flatMap { model.toolPosition($0) }
+                var result: [String: Any] = ["status": "simulated", "arm": arm, "baseline": live ? "fresh_arm_encoders_and_model_body_reference" : "saved_model_reference",
+                    "position_ik_solution": endpoint != nil, "motor_output": false, "execution_available": false,
+                    "detail": "Position-only model preview. Freeform physical reaches need a calibrated, clutched motion executor with scene, payload and path clearance."]
+                if let endpoint {
+                    let delta = (endpoint - tip) * 100
+                    result["modeled_offset_cm"] = ["forward": delta.x, "left": delta.y, "up": delta.z]
+                    result["endpoint_error_cm"] = simd_distance(endpoint, target) * 100
+                }
+                receipt = result as NSDictionary
+            } catch { receipt = ["status": "unavailable", "motor_output": false, "detail": error.localizedDescription] }
+            DispatchQueue.main.async { completion(receipt) }
+        }
+    }
+
     func capabilitySnapshot() -> NSDictionary {
         ["status": isRunning || ROBLeftArmTrial.shared.isRunning ? "running" : "idle", "detail": status,
          "commands": ["status", "prepare", "grab", "hold", "relax", "wave", "teach", "replay", "stop", "arm_session", "end_arm_session"] + ROBLeftArmTrial.commands,
@@ -422,7 +480,7 @@ enum ROBArmRoutineError: LocalizedError {
         if ROBGripperStartupCalibration.shared.isRunning {
             completion(["status": "busy", "detail": ROBGripperStartupCalibration.shared.status]); return
         }
-        if let reviewedCopilot, reviewedCopilot != .grab {
+        if let reviewedCopilot, reviewedCopilot != .grab, reviewedCopilot != .prepare {
             ROBLeftArmTrial.shared.statusChanged = { [weak self] in self?.setStatus($0) }
             ROBLeftArmTrial.shared.performReviewedCopilotCommand(reviewedCopilot, completion: completion)
             return
@@ -479,8 +537,8 @@ enum ROBArmRoutineError: LocalizedError {
             if self?.isRunning != true { self?.setStatus(result["detail"] as? String ?? "Arm operation ended") }
             completion(result)
         }
-        if reviewedCopilot == .grab {
-            ROBControllerArmApproval.shared.requestReviewedCopilotArm(.grab, summary: summary,
+        if let reviewedCopilot, reviewedCopilot == .grab || reviewedCopilot == .prepare {
+            ROBControllerArmApproval.shared.requestReviewedCopilotArm(reviewedCopilot, summary: summary,
                 execute: execute, cancel: cancel, completion: finished)
         } else {
             setStatus("Awaiting spoken or controller approval: \(summary)")

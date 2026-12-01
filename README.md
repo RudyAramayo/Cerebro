@@ -2,9 +2,9 @@
 
 ## ChatGPT Copilot
 
-The development build sends operator commands to GPT-6.2 Astra through a local Codex installation signed in with ChatGPT. Say **“Hey Rob”**, listen for **“Listening,”** and give your request. You can also say **“Hey Rob, turn the camera left and right”** in one sentence. Continue without repeating the wake phrase until you say **“stop listening”** or the conversation has been idle for 45 seconds. **Window → ChatGPT Copilot** shows the voice state and accepts typed requests.
+The development build sends operator commands to GPT-6.2 Astra through a local Codex installation signed in with ChatGPT. Say **“Hey Rob”**, listen for **“Listening,”** and give your request. You can also say **“Hey Rob, turn your head around as far as you can”** in one sentence. Continue without repeating the wake phrase until you say **“stop listening”** or **“Rob, go to sleep,”** or the conversation has been idle for 45 seconds. **Window → ChatGPT Copilot** shows the voice state and accepts typed requests.
 
-The bundled startup profile describes which actions ROB can take. Ask for a horizontal camera pan, a short glance or brief head tracking of one person. To approve a proposed movement, listen to the complete readback, then say **“ROB approve”** and its fresh two-word challenge.
+Your recognized words go directly to Astra. It reads live travel limits and chooses a pan for the requested view. A bare wake can offer a short room-attention interval. During that approved interval ROB can turn toward one visible head, a visual detail or a less-observed side. Ask what the arms, grippers, treads, torso and three neck axes can do for your task. The body inventory distinguishes supervised motion from model-only previews. To approve a proposed movement, listen to the complete readback, then say **“ROB approve”** and its fresh two-word challenge.
 
 Cerebro restores bounded conversation text for the signed-in account after relaunch. Both previous Live APIs are disabled. For setup, camera sharing, supported actions and recovery, read the [illustrated Copilot guide](docs/chatgpt-copilot.md) or the [Orbitus operator guide](https://www.orbitusrobotics.com/products/cerebro/#chatgpt-copilot).
 

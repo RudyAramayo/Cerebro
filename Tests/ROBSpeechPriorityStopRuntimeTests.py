@@ -157,6 +157,15 @@ __SPEECH_METHODS__
 - (void)showStandingCanCampaignResumeStatus:(NSString *)detail{self.resumeStatus=detail;}
 - (void)resumeAuthorizedStandingCanCampaignWithTargetCanCount:(NSInteger)count{self.lastCount=count;self.runs+=1;}
 @end
+@interface ROBTorsoControlCenter:NSObject
+@property NSUInteger cancellations;
++ (instancetype)shared;
+- (void)cancelReviewedTurn;
+@end
+@implementation ROBTorsoControlCenter
++ (instancetype)shared{static id value;return value?: (value=[self new]);}
+- (void)cancelReviewedTurn{self.cancellations++;}
+@end
 @interface ROBAmberGestureExecutor:NSObject
 @property NSUInteger cancellations,globalHolds;
 + (instancetype)shared;
@@ -219,7 +228,7 @@ __SPEECH_METHODS__
 @end
 @interface Main:NSObject<ROBSpeechDelegate>
 @property NSTimeInterval copilotVoiceAttentionUntil;
-@property NSUUID *copilotSpokenTurn,*copilotReviewToken,*copilotVoiceInteractionID;
+@property NSUUID *copilotSpokenTurn,*copilotReviewToken,*copilotVoiceInteractionID,*copilotAttentionReviewToken,*copilotAttentionInvitationForInteraction;
 @property NSUInteger conversationEnds,cameraCancellations;
 @property ROBCopilotMotionReview *copilotMotionReview;
 @property(copy) void (^copilotVoiceDecision)(NSString *);
@@ -243,6 +252,8 @@ __CONTROLLER_STOP_METHOD__
 __PRIORITY_METHOD__
 __INPUT_PREFIX__
 - (void)finishCopilotCamera:(NSString *)status detail:(NSString *)detail {self.cameraCancellations++;}
+- (void)finishCopilotReview:(NSUUID *)token status:(NSString *)status detail:(NSString *)detail {self.copilotReviewToken=nil;}
+- (void)endCopilotRoomAttention:(NSString *)detail {}
 - (void)publishControlAuthorityState{}
 - (void)didRecognizeLocalConversationEnd {self.conversationEnds++;self.copilotVoiceAttentionUntil=0;}
 - (void)readCopilotConversationReply:(NSString *)text interaction:(NSUUID *)interaction {}
@@ -259,6 +270,16 @@ int main(void){@autoreleasepool{
  CHECK(ROBLocalWakePrefixLength(@"Hey, Rob! What is the status?") == @"Hey, Rob! ".length,@"Punctuated direct wake");
  CHECK(ROBLocalWakePrefixLength(@"I heard Rob earlier") == NSNotFound && ROBLocalWakePrefixLength(@"Hey Robin") == NSNotFound,@"Do not wake on a mention or a longer name");
  CHECK(ROBLocalConversationEndPhrase(@"R.O.B., end this conversation!") && !ROBLocalConversationEndPhrase(@"Do not end conversation") && !ROBLocalConversationEndPhrase(@"Stop listening and move"),@"End conversation must be explicit and exact");
+ for (NSString *directive in @[@"Rob go to sleep", @"No go to sleep", @"Please go to sleep.",
+         @"Hey Rob, would you please go to sleep?", @"Go to sleep now, please!"]) {
+     CHECK(ROBLocalConversationEndPhrase(directive),@"Explicit sleep request missing");
+ }
+ for (NSString *mention in @[@"I should go to sleep", @"No one said go to sleep", @"Rob, don't go to sleep",
+         @"Rob, say go to sleep", @"I heard Rob go to sleep", @"Go to sleep and tell me a story",
+         @"Rob, “go to sleep”", @"'Go to sleep'", @"The words go to sleep", @"Did you go to sleep?"]) {
+     CHECK(!ROBLocalConversationEndPhrase(mention),@"Conversational or quoted reference closed the microphone");
+ }
+ CHECK(!ROBLocalConversationEndPhrase(nil),@"Missing input closed the conversation");
  CHECK(ROBLocalSpeechContainsPriorityStop(@"ROB, STOP!"),@"Token Stop missing");
  CHECK(ROBLocalSpeechContainsPriorityStop(@"wait"),@"Wait token missing");
  CHECK(ROBLocalSpeechContainsPriorityStop(@"don't move"),@"Contraction missing");
@@ -274,6 +295,16 @@ int main(void){@autoreleasepool{
  box.recognitionGeneration=9; owner.copilotVoiceAttentionUntil=DBL_MAX;
  [box processLocalRecognitionTranscript:@"Hey Rob, stop listening" isFinal:NO generation:9];
  CHECK(owner.conversationEnds==1 && !owner.copilotVoiceAttentionUntil && [ROBAmberGestureExecutor shared].globalHolds==0,@"Complete privacy request should close conversation without motion or hold");
+ box.speechRequest=[Request new];box.recognitionGeneration=91;owner.copilotVoiceAttentionUntil=DBL_MAX;
+ [box processLocalRecognitionTranscript:@"Rob go to sleep" isFinal:NO generation:91];
+ CHECK(owner.conversationEnds==1 && owner.copilotVoiceAttentionUntil==DBL_MAX,@"Partial sleep phrase closed before recognition finalized");
+ [box processLocalRecognitionTranscript:@"Rob go to sleep" isFinal:YES generation:91];
+ CHECK(owner.conversationEnds==2 && !owner.copilotVoiceAttentionUntil && !owner.ordinaryInputs &&
+       !owner.approvals && ![ROBAmberGestureExecutor shared].globalHolds,@"Addressed sleep did not close locally");
+ box.speechRequest=[Request new];box.recognitionGeneration=92;owner.copilotVoiceAttentionUntil=DBL_MAX;
+ [box processLocalRecognitionTranscript:@"No go to sleep" isFinal:YES generation:92];
+ CHECK(owner.conversationEnds==3 && !owner.copilotVoiceAttentionUntil && !owner.ordinaryInputs &&
+       !owner.approvals && ![ROBAmberGestureExecutor shared].globalHolds,@"Name-free sleep correction did not close locally");
  box.speechRequest=[Request new];box.recognitionGeneration=10;owner.copilotVoiceAttentionUntil=DBL_MAX;
  AVAudioPCMBuffer *mic=[AVAudioPCMBuffer new];
  box.isSpeaking=YES;[box processCapturedMicrophoneBuffer:mic];
@@ -287,6 +318,7 @@ int main(void){@autoreleasepool{
  [box processLocalRecognitionTranscript:@"Stop" isFinal:NO generation:10];
  CHECK(owner.robAI.copilotCancellations==1 && owner.robAI.cancellations==1 && [ROBArmRoutineCoordinator shared].cancellations==1,@"Partial Stop did not immediately cancel local routines");
  CHECK([ROBAmberGestureExecutor shared].globalHolds==1 && [ROBAmberGestureExecutor shared].cancellations==1,@"Partial Stop did not invoke native global hold/cancel dispatch");
+ CHECK([ROBTorsoControlCenter shared].cancellations==1,@"Priority Stop missed the native reviewed torso runner");
  CHECK(owner.stageShowCoordinator.cancellations==1 && owner.serialBox.stops==1,@"Stage Stop skipped native global cancellation");
  CHECK(box.debounceSpeechInputTimer==nil && owner.approvals==0 && owner.ordinaryInputs==0,@"Stop entered approval/LLM/debounce route");
  CHECK(!owner.copilotVoiceAttentionUntil && owner.cameraCancellations==1,@"Partial Stop must close the conversation and cancel camera work");

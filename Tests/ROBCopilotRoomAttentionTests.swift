@@ -1,0 +1,47 @@
+import Foundation
+
+@main enum ROBCopilotRoomAttentionTests {
+    static func main() {
+        typealias Scene = ROBCopilotRoomAttention.Scene
+        func sample(_ t: Double, _ people: Int = 0, _ x: Double? = nil, detail: Double? = nil) -> Scene {
+            Scene(captured: t, people: people, headX: x, interestX: detail)
+        }
+        let planner = ROBCopilotRoomAttention()
+        func next(_ s: Scene, now: Double, since: Double = 0, current: Double = 0,
+                  left: Double = 8, right: Double = -8) -> Double? {
+            planner.plan(s, at: now, since: since, current: current, left: left, right: right)
+        }
+        precondition(ROBCopilotRoomAttention.describe(scene: nil, now: 1)["available"] as? Bool == false)
+        precondition(ROBCopilotRoomAttention.describe(scene: sample(1), now: 3)["observation"] as? String == "stale")
+        precondition(ROBCopilotRoomAttention.describe(scene: sample(3, 1, 0.15), now: 3.1)["view_region"] as? String == "left")
+        precondition(next(sample(1,1,0.2), now: 3) == nil)
+        precondition(next(sample(3,1,0.2), now: 3, since: 3) == nil)
+        precondition(next(sample(4,2), now: 4) == nil && next(sample(4.5,1), now: 4.5) == nil)
+        precondition(next(sample(5,1,0.5), now: 5) == nil)
+        precondition(next(sample(6,1,0.1), now: 6) == 3)
+        precondition(next(sample(6,1,0.1), now: 7) == nil)
+        precondition(next(sample(7,1,0.9), now: 7, current: 3) == 0)
+        precondition(next(sample(7.1,1,0.1), now: 7.1) == nil)
+        precondition(next(sample(8,0,detail:0), now: 8, left:1.5) == 1.5)
+        let survey = ROBCopilotRoomAttention()
+        var position = 0.0
+        var extremes = Set<Int>()
+        for i in 0..<12 {
+            let t = 100 + Double(i)
+            if let new = survey.plan(sample(t), at:t, since:t-0.1, current:position, left:5, right:-4) {
+                precondition(abs(new - position) <= 3 && (-4...5).contains(new))
+                position = new; extremes.insert(Int(new))
+            }
+        }
+        precondition(extremes.contains(5) && extremes.contains(-4))
+
+        ROBCopilotRoomAttention.invalidate()
+        let first = ProcessInfo.processInfo.systemUptime
+        ROBCopilotRoomAttention.record(captured:first, people:1, headX:0.7, interestX:nil)
+        precondition(ROBCopilotRoomAttention.sceneStatus()["people_seen"] as? Int == 1)
+        ROBCopilotRoomAttention.invalidate()
+        ROBCopilotRoomAttention.record(captured:first, people:1, headX:0.7, interestX:nil)
+        precondition(ROBCopilotRoomAttention.sceneStatus()["available"] as? Bool == false)
+        print("Passive scene freshness and invalidation, dynamic orientation, ambiguous-person hold, survey coverage, settle and range limits passed.")
+    }
+}

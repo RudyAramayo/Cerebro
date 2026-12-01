@@ -148,6 +148,22 @@ final class ROBArmRoutineCoordinator {
         try wait { center.currentCount == 1000 && center.canArm }
         try expect(!center.usesLiveCamera && center.navigationHeading.isNaN && !fake.energized,
             "Selecting count estimates fabricated measured alignment or energized the motor")
+        let reviewed = center.copilotStatus()
+        try expect(reviewed["status"] as? String == "ready", "A stationary count-selected torso failed read-only preflight")
+        for n in [-16.0, 0.0, 16.0, .nan] {
+            var denial: NSDictionary?
+            center.startReviewedTurn(n, fromState: reviewed, ownerAvailable: { true }) { denial = $0 }
+            try expect(denial?["status"] as? String == "blocked" && !center.hasReviewedTurn, "Invalid review issued a turn")
+        }
+        var result: NSDictionary?
+        var ownsRobot = true
+        center.startReviewedTurn(3, fromState: reviewed, ownerAvailable: { ownsRobot }) { result = $0 }
+        try wait { center.hasReviewedTurn && center.isArmed }
+        ownsRobot = false
+        center.advance()
+        try expect(result?["status"] as? String == "blocked" && !center.hasReviewedTurn && !center.isArmed,
+                   "Active torso review survived an ownership change")
+        try wait { !fake.energized && center.canSetSoftwareReference }
         let beforeReference = fake.calls.count
         center.setSoftwareReference(0)
         try wait { abs(center.observedHeading)<0.001 && center.hasSoftwareBaseReference }

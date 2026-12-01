@@ -70,6 +70,7 @@ import Foundation
     private var expiresAt: Date?
     private var lidarContinuous = false
     private var spokenMapEpoch: UUID?
+    public var hasSpokenRoam: Bool { active && controllerID == nil && profile == .socialRoam }
     private var spokenTravelReference: LidarSnapshot?
     private var zoneRadiusMeters = 5.0
     private var maximumSpeedScale = 0.2
@@ -352,7 +353,15 @@ import Foundation
     /// The foreground operator already answered the native spoken proposal. This
     /// entry creates only the fixed local scope, and cannot replace a session.
     public func startSpokenCopilotRoam() -> NSDictionary {
+        startSpokenCopilotRoam(durationSeconds: 30, radiusMeters: 1)
+    }
+
+    @objc(startSpokenCopilotRoamForSeconds:radiusMeters:)
+    public func startSpokenCopilotRoam(durationSeconds: Int, radiusMeters: Double) -> NSDictionary {
         precondition(Thread.isMainThread)
+        guard (1...30).contains(durationSeconds), (0.25...1).contains(radiusMeters) else {
+            return ["status": "rejected", "detail": "A local roam permits one to thirty seconds and a radius of 0.25 to one meter."]
+        }
         guard !active, delegate != nil else {
             return ["status": "blocked", "detail": "An idle base with a native controller is required."]
         }
@@ -366,9 +375,9 @@ import Foundation
         }
         let id = UUID().uuidString
         spokenMapEpoch = lidar.mapEpoch
-        start(session: id, controller: nil, sequence: 1, expires: now().addingTimeInterval(30),
-              profile: .socialRoam, radius: 1, speed: 0.10, behaviors: ["roam"], destination: nil)
-        return ["status": "accepted", "session_id": id, "duration_seconds": 30, "zone_radius_m": 1,
+        start(session: id, controller: nil, sequence: 1, expires: now().addingTimeInterval(Double(durationSeconds)),
+              profile: .socialRoam, radius: radiusMeters, speed: 0.10, behaviors: ["roam"], destination: nil)
+        return ["status": "accepted", "session_id": id, "duration_seconds": durationSeconds, "zone_radius_m": radiusMeters,
                 "maximum_speed_scale": 0.10, "measured_completion": false]
     }
 

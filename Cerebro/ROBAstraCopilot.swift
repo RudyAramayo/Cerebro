@@ -9,8 +9,7 @@ final class ROBAstraCopilot: NSObject {
 
     @objc static let shared = ROBAstraCopilot()
     static let model = "gpt-6.2-astra"
-    private static let cameraCommands = ["status", "pan_left", "pan_right", "pan_left_right", "glance", "track_person"]
-    private static let armCommands = ["status", "grab", "left_search_workspace", "left_recycle_can", "right_pickup_can"]
+    private static let armCommands = ["status", "prepare", "grab", "left_search_workspace", "left_recycle_can", "right_recycle_can", "right_pickup_can"]
     private static let loiterCommands = ["status", "start", "pause", "resume", "turn_left", "turn_right"]
     private static let disabledFeatures = [
         "apps", "plugins", "remote_plugin", "shell_tool", "unified_exec", "hooks",
@@ -21,6 +20,7 @@ final class ROBAstraCopilot: NSObject {
     private struct Turn {
         let text: String
         let includeCamera: Bool
+        let voiceContext: JSONObject
         let tool: Tool
         let completion: (String) -> Void
         let generation = UUID()
@@ -28,6 +28,8 @@ final class ROBAstraCopilot: NSObject {
         var calls = Set<String>()
         var pendingNativeCall: String?
         var observedLoiterSession: String?
+        var inspectedHead = false
+        var inspectedTorso = false
         var answer = ""
     }
     private var turn: Turn?
@@ -71,12 +73,16 @@ final class ROBAstraCopilot: NSObject {
 
     @objc(send:includeFrontCamera:tool:completion:)
     func send(_ text: String, includeFrontCamera: Bool, tool: @escaping Tool, completion: @escaping (String) -> Void) {
+        send(text, includeFrontCamera: includeFrontCamera, voiceContext: [:], tool: tool, completion: completion)
+    }
+
+    func send(_ text: String, includeFrontCamera: Bool, voiceContext: JSONObject, tool: @escaping Tool, completion: @escaping (String) -> Void) {
         dispatchPrecondition(condition: .onQueue(.main))
         guard turn == nil else { completion("Astra is still responding. Say ROB cancel to end the turn."); return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.count <= 32_768 else { completion("Enter a message of up to 32 KB."); return }
         if completedTurns >= 12 || threadBytes >= 24_000 { close("") }
-        turn = Turn(text: trimmed, includeCamera: includeFrontCamera, tool: tool, completion: completion)
+        turn = Turn(text: trimmed, includeCamera: includeFrontCamera, voiceContext: voiceContext, tool: tool, completion: completion)
         armTimeout(45)
         if process == nil { start() } else { checkAccount() }
     }
@@ -195,16 +201,29 @@ final class ROBAstraCopilot: NSObject {
         }
     }
 
+    private static let distanceSchema: JSONObject = ["type": "number", "minimum": -10, "maximum": 10]
+
     private static let tools: [JSONObject] = [
         ["type": "function", "name": "robot_capabilities", "description": "Read the bounded native robot capabilities and their current availability.",
          "inputSchema": ["type": "object", "properties": [:], "additionalProperties": false]],
-        ["type": "function", "name": "camera_control", "description": "Read camera head status or request a verbally reviewed, bounded horizontal pan at the current tilt. pan_left_right turns the head left then right. glance looks briefly left and returns. track_person uses fresh local observations of one person for up to eight seconds. Pan and glance work independently of RGB or arm connectivity. Command receipts do not measure physical motion.",
-         "inputSchema": ["type": "object", "properties": ["command": ["type": "string", "enum": cameraCommands]], "required": ["command"], "additionalProperties": false]],
-        ["type": "function", "name": "arm_control", "description": "Request a supervised native routine. status reads state. left_search_workspace searches for a can or bucket and can move the neck. grab brings both arms forward, calibrates if needed, opens both empty grippers and attempts a camera-checked grip of the centered object. right_pickup_can attempts one empty-can search, grasp and short verification lift to hold. A single spoken grant can use measured registration, jaws and clearance. A separately active right-can campaign retains its native conditions. A paused campaign or possible payload blocks a new pickup. left_recycle_can attempts transfer to the orange bucket. Use only for the requested task.",
+        ["type": "function", "name": "camera_control", "description": "Read status for current relative pan range, lower/upper posture eligibility, axis state and room observations. For orient, choose one to four offsets from this turn’s starting pan angle, positive left and negative right. Zero returns to the starting angle. Cerebro reads back achievable targets before action. frame requests a native calibrated hands or work-surface posture. attention requests a finite camera-only interval with local survey or attention to a visible head. Accessory outputs stay parked.",
+         "inputSchema": ["type": "object", "properties": ["command": ["type": "string", "enum": ["status", "orient", "frame", "attention"]],
+             "pan_offsets_degrees": ["type": "array", "items": ["type": "number", "minimum": -360, "maximum": 360], "minItems": 1, "maxItems": 4],
+             "viewpoint": ["type": "string", "enum": ["hands", "work_surface"]]], "required": ["command"], "additionalProperties": false]],
+        ["type": "function", "name": "torso_control", "description": "Read current native torso yaw status, then request a reviewed relative body turn in degrees, positive left. A torso request rotates the body above the treads. The native coordinator verifies the reference, arms, clearance and ownership.",
+         "inputSchema": ["type": "object", "properties": ["command": ["type": "string", "enum": ["status", "turn_relative"]],
+             "degrees": ["type": "number", "minimum": -15, "maximum": 15]], "required": ["command"], "additionalProperties": false]],
+        ["type": "function", "name": "arm_reach_preview", "description": "Preview a relative reach for either arm with native inverse kinematics. Distances are centimeters in the robot base frame (forward, left, up). Total displacement must be positive and at most 10 cm. Read the reference and clearance evidence in the receipt. Preview sends no powered command.",
+         "inputSchema": ["type": "object", "properties": ["arm": ["type": "string", "enum": ["left", "right"]],
+             "forward_cm": distanceSchema, "left_cm": distanceSchema, "up_cm": distanceSchema],
+             "required": ["arm", "forward_cm", "left_cm", "up_cm"], "additionalProperties": false]],
+        ["type": "function", "name": "arm_control", "description": "Request a supervised native routine. status reads state. prepare presents both empty arms at the taught front pose, calibrates empty grippers if needed, and opens them. left_search_workspace searches for a can or bucket and can move the neck. grab brings both arms forward, calibrates if needed, opens both empty grippers and attempts a camera-checked grip of the centered object. right_pickup_can attempts one empty-can search, grasp and short verification lift to hold. A single spoken grant can use measured registration, jaws and clearance. A separately active right-can campaign retains its native conditions. A paused campaign or possible payload blocks a new pickup. left_recycle_can and right_recycle_can request a transfer to the orange bucket using the specified native arm path. Use only for the requested task.",
          "inputSchema": ["type": "object", "properties": ["command": ["type": "string", "enum": armCommands],
                         "object": ["type": "string", "maxLength": 160, "description": "Optional target description for grab ONLY. Omit this field for all other commands."]], "required": ["command"], "additionalProperties": false]],
-        ["type": "function", "name": "loiter_control", "description": "For an explicit request to begin a short supervised roam, start requests attended native authorization for a fixed 30-second, 1 meter radius, 10-percent-speed session. Pass only command for start or status. Read status first and use its current session_id for pause, explicit resume, or a bounded left/right turn. Local lidar and planner vetoes remain active.",
+        ["type": "function", "name": "loiter_control", "description": "For an explicit request to begin a short supervised roam, start requests attended native authorization for a session limited to 1–30 seconds, a 0.25–1 meter radius and at most 10 percent speed. Optionally supply duration_seconds or radius_m on start. Status takes only command. Read status first and use its current session_id for pause, explicit resume, or a bounded left/right turn. Local lidar and planner vetoes remain active.",
          "inputSchema": ["type": "object", "properties": ["command": ["type": "string", "enum": loiterCommands],
+                        "duration_seconds": ["type": "integer", "minimum": 1, "maximum": 30],
+                        "radius_m": ["type": "number", "minimum": 0.25, "maximum": 1],
                         "session_id": ["type": "string", "maxLength": 128, "description": "Omit for start and status. Use the session_id just returned by status for pause, resume or a turn."]], "required": ["command"], "additionalProperties": false]],
         ["type": "function", "name": "pour_preview", "description": "Run the saved synthetic can-pour rehearsal. Offline geometry only, no motor output.",
          "inputSchema": ["type": "object", "properties": [:], "additionalProperties": false]]
@@ -242,6 +261,11 @@ final class ROBAstraCopilot: NSObject {
                 recallUnavailable = true
             }
             restoreOnNextTurn = false
+        }
+        if !current.voiceContext.isEmpty, JSONSerialization.isValidJSONObject(current.voiceContext),
+           let data = try? JSONSerialization.data(withJSONObject: current.voiceContext), data.count <= 4096 {
+            let observation = "Cerebro local context at the start of this spoken turn. Observations and earlier invitations give no motion authority. The final text item is the operator's actual utterance.\n" + String(decoding: data, as: UTF8.self)
+            items.append(["type": "text", "text": observation, "text_elements": []])
         }
         items.append(["type": "text", "text": current.text, "text_elements": []])
         request("turn/start", ["threadId": threadID, "model": Self.model, "effort": "medium",
@@ -348,11 +372,21 @@ final class ROBAstraCopilot: NSObject {
         }
         guard let name = fields["tool"] as? String, let args = fields["arguments"] as? JSONObject,
               Self.admits(name, args) else {
-            reject("Invalid native arguments. camera_control takes only its named command. For arm_control send only command. Only grab accepts an optional object string. loiter_control start/status accept only command; pause/resume/turn also require current session_id. No routine ran."); return
+            reject("The arguments do not match the named native operation. Read current capabilities and use the declared fields and units. No routine ran."); return
+        }
+        if name == "camera_control", args["command"] as? String != "status", !current.inspectedHead {
+            reject("Read camera_control status for this turn's current pan range and posture availability first."); return
+        }
+        if name == "torso_control", args["command"] as? String == "turn_relative", !current.inspectedTorso {
+            reject("Read torso_control status for this turn's current reference and availability first."); return
         }
         if name == "loiter_control", let command = args["command"] as? String, !["status", "start"].contains(command),
            args["session_id"] as? String != current.observedLoiterSession {
             reject("Read the current social_roam session status in this turn first."); return
+        }
+        if ["camera_control", "torso_control", "arm_control", "loiter_control"].contains(name), args["command"] as? String != "status" {
+            turn?.inspectedHead = false
+            turn?.inspectedTorso = false
         }
         turn?.calls.insert(call)
         turn?.pendingNativeCall = call
@@ -363,6 +397,12 @@ final class ROBAstraCopilot: NSObject {
                 self.turn?.pendingNativeCall = nil
                 if name == "loiter_control", args["command"] as? String == "status" {
                     self.turn?.observedLoiterSession = result["status"] as? String == "active" ? result["session_id"] as? String : nil
+                }
+                if name == "camera_control", args["command"] as? String == "status" {
+                    self.turn?.inspectedHead = ["ready", "blocked"].contains(result["status"] as? String ?? "")
+                }
+                if name == "torso_control", args["command"] as? String == "status" {
+                    self.turn?.inspectedTorso = ["ready", "blocked"].contains(result["status"] as? String ?? "")
                 }
                 let status = result["status"] as? String ?? "unknown"
                 NotificationCenter.default.post(name: Notification.Name("ROBAstraCopilotNativeReceipt"), object: self,
@@ -379,22 +419,53 @@ final class ROBAstraCopilot: NSObject {
     static func admits(_ name: String, _ args: JSONObject) -> Bool {
         if name == "robot_capabilities" || name == "pour_preview" { return args.isEmpty }
         if name == "camera_control" {
-            guard args.count == 1, let command = args["command"] as? String else { return false }
-            return cameraCommands.contains(command)
+            switch args["command"] as? String {
+            case "status", "attention": return args.count == 1
+            case "orient":
+                guard args.count == 2, let offsets = args["pan_offsets_degrees"] as? [Any], (1...4).contains(offsets.count) else { return false }
+                return offsets.allSatisfy { number($0, in: -360...360) != nil }
+            case "frame":
+                return args.count == 2 && ["hands", "work_surface"].contains(args["viewpoint"] as? String ?? "")
+            default: return false
+            }
+        }
+        if name == "torso_control" {
+            if args["command"] as? String == "status" { return args.count == 1 }
+            guard args.count == 2, args["command"] as? String == "turn_relative", let degrees = number(args["degrees"], in: -15...15) else { return false }
+            return degrees != 0
+        }
+        if name == "arm_reach_preview" {
+            guard args.count == 4, ["left", "right"].contains(args["arm"] as? String ?? ""),
+                  let x = number(args["forward_cm"], in: -10...10), let y = number(args["left_cm"], in: -10...10),
+                  let z = number(args["up_cm"], in: -10...10) else { return false }
+            let distance = hypot(hypot(x, y), z)
+            return distance > 0 && distance <= 10
         }
         if name == "loiter_control" {
-            guard let command = args["command"] as? String, loiterCommands.contains(command),
-                  Set(args.keys).isSubset(of: ["command", "session_id"]) else { return false }
-            if command == "status" || command == "start" { return args["session_id"] == nil }
-            guard let session = args["session_id"] as? String else { return false }
+            guard let command = args["command"] as? String, loiterCommands.contains(command) else { return false }
+            if command == "status" { return args.count == 1 }
+            if command == "start" {
+                guard Set(args.keys).isSubset(of: ["command", "duration_seconds", "radius_m"]) else { return false }
+                if let v = args["duration_seconds"] {
+                    guard let seconds = number(v, in: 1...30), seconds.rounded() == seconds else { return false }
+                }
+                return args["radius_m"] == nil || number(args["radius_m"], in: 0.25...1) != nil
+            }
+            guard args.count == 2, let session = args["session_id"] as? String else { return false }
             return !session.isEmpty && session.utf8.count <= 128
         }
         guard name == "arm_control", let command = args["command"] as? String, armCommands.contains(command),
               Set(args.keys).isSubset(of: ["command", "object"]) else { return false }
         if let value = args["object"] {
-            guard command == "grab", let object = value as? String, object.count <= 160 else { return false }
+            guard command == "grab", let object = value as? String, !object.isEmpty, object.utf8.count <= 160 else { return false }
         }
         return true
+    }
+
+    private static func number(_ value: Any?, in range: ClosedRange<Double>) -> Double? {
+        guard let v = value as? NSNumber, CFGetTypeID(v) != CFBooleanGetTypeID(),
+              v.doubleValue.isFinite, range.contains(v.doubleValue) else { return nil }
+        return v.doubleValue
     }
 
     private static func toolResult(_ object: JSONObject, success: Bool) -> JSONObject {
@@ -439,6 +510,9 @@ final class ROBAstraCopilot: NSObject {
         oldProcess?.terminationHandler = nil
         if oldProcess?.isRunning == true { oldProcess?.terminate() }
         try? FileManager.default.removeItem(at: workspace)
+        if !message.isEmpty {
+            NotificationCenter.default.post(name: Notification.Name("ROBAstraCopilotAttentionEnded"), object: self)
+        }
         if nativeCallPending { NotificationCenter.default.post(name: Notification.Name("ROBAstraCopilotTurnCancelled"), object: self) }
         finish(message)
     }

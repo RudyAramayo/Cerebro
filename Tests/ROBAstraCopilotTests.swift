@@ -83,10 +83,14 @@ enum ROBAstraCopilotTests {
                     done("Previous reply from a completed turn.")
                     continue
                 }
+                if number == 1 {
+                    precondition(items.last?["text"] as? String == "First fixture turn")
+                    precondition((items.first?["text"] as? String)?.contains("uncertain_person") == true)
+                }
                 precondition(items.compactMap { $0["type"] as? String }.contains("image") == (number == 2))
                 reply(["turn": ["id": turn]])
                 switch number {
-                case 1: call(501, "one", "arm_control", ["command": "raw_joint"])
+                case 1: call(498, "early-head", "camera_control", ["command": "orient", "pan_offsets_degrees": [-3]])
                 case 2: done("Second turn in the same thread with one synthetic frame.")
                 case 3: call(504, "active", "arm_control", ["command": "left_search_workspace"])
                 default: fatalError("Unexpected turn")
@@ -94,6 +98,12 @@ enum ROBAstraCopilotTests {
             case nil:
                 let result = packet["result"] as! Object
                 switch id {
+                case 498:
+                    precondition(result["success"] as? Bool == false)
+                    call(499, "early-torso", "torso_control", ["command":"turn_relative", "degrees": 2])
+                case 499:
+                    precondition(result["success"] as? Bool == false)
+                    call(501, "one", "arm_control", ["command": "raw_joint"])
                 case 501:
                     precondition(result["success"] as? Bool == false)
                     call(502, "two", "arm_control", ["command": "status"], turnID: "stale-turn")
@@ -117,12 +127,22 @@ enum ROBAstraCopilotTests {
         if CommandLine.arguments.contains("app-server") { fixture(); return }
         precondition(ROBAstraCopilot.admits("robot_capabilities", [:]))
         precondition(ROBAstraCopilot.admits("arm_control", ["command": "right_pickup_can"]))
-        for command in ["status", "pan_left", "pan_right", "pan_left_right", "glance", "track_person"] {
-            precondition(ROBAstraCopilot.admits("camera_control", ["command": command]))
+        precondition(ROBAstraCopilot.admits("camera_control", ["command": "status"]))
+        precondition(ROBAstraCopilot.admits("camera_control", ["command": "orient", "pan_offsets_degrees": [-19.5, 8.0, 0.0]]))
+        precondition(ROBAstraCopilot.admits("camera_control", ["command": "frame", "viewpoint": "hands"]))
+        precondition(ROBAstraCopilot.admits("camera_control", ["command": "attention"]))
+        for invalid in [["command": "pan_left_right"], ["command": "orient", "pan_offsets_degrees": [true]],
+                        ["command": "orient", "pan_offsets_degrees": []], ["command": "frame", "viewpoint": "raw"]] as [Object] {
+            precondition(!ROBAstraCopilot.admits("camera_control", invalid))
         }
-        for arguments: Object in [[:], ["command":"set_angle"], ["command":"pan_left","degrees":45], ["command":true]] {
-            precondition(!ROBAstraCopilot.admits("camera_control", arguments))
-        }
+        precondition(ROBAstraCopilot.admits("torso_control", ["command": "turn_relative", "degrees": -3.5]))
+        precondition(!ROBAstraCopilot.admits("torso_control", ["command": "turn_relative", "degrees": 16]))
+        precondition(!ROBAstraCopilot.admits("torso_control", ["command": "turn_relative", "degrees": true]))
+        precondition(ROBAstraCopilot.admits("arm_reach_preview", ["arm": "left", "forward_cm": 6, "left_cm": 8, "up_cm": 0]))
+        precondition(!ROBAstraCopilot.admits("arm_reach_preview", ["arm": "right", "forward_cm": 6, "left_cm": 8, "up_cm": 1]))
+        precondition(ROBAstraCopilot.admits("arm_control", ["command": "right_recycle_can"]))
+        precondition(ROBAstraCopilot.admits("loiter_control", ["command":"start", "duration_seconds":7, "radius_m":0.4]))
+        precondition(!ROBAstraCopilot.admits("loiter_control", ["command":"start", "duration_seconds":1.5]))
         precondition(ROBAstraCopilot.admits("pour_preview", [:]))
         precondition(!ROBAstraCopilot.admits("pour_preview", ["execute": true]))
         precondition(!ROBAstraCopilot.admits("arm_control", ["command": "grab", "object": 42]))
@@ -146,8 +166,10 @@ enum ROBAstraCopilotTests {
             app.cancel()
             done(["status": "stale"])
         }
-        app.send("First fixture turn", includeFrontCamera: false, tool: tool) { first in
+        app.send("First fixture turn", includeFrontCamera: false, voiceContext: ["room_attention": ["observation":"uncertain_person"]], tool: tool) { first in
             precondition(first == "Fresh native state received once." && calls == 1)
+            let stored = try! ROBCopilotHistory(directory: history).recall(account: "synthetic")!
+            precondition(!stored.contains("uncertain_person") && stored.contains("First fixture turn"))
             app.send("Second fixture turn", includeFrontCamera: true, tool: tool) { second in
                 precondition(second.hasPrefix("Second turn in the same thread") && ROBLocalObservationStore.shared.snapshots == 1)
                 app.send("Cancellation fixture", includeFrontCamera: false, tool: tool) { last in

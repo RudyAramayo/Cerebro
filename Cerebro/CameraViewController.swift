@@ -1078,13 +1078,9 @@ final class CameraViewController: NSViewController {
     }
 
     private var automaticProcessingNeedsFrames: Bool {
-        if swordTrackerEnabled { return true }
-        let registry = ROBDynamicDetectorRegistry.shared
-        guard registry.processingFramesPerSecond(for: .mainCamera) > 0 else { return false }
-        return ROBMLXRuntime.shared.mainCameraDetectionEnabled
-            || registry.enabled("body-pose", source: .mainCamera)
-            || registry.requiresFrames(for: .mainCamera)
-            || pose3DEnabled
+        // Local room observations need the front stream even with the preview and
+        // optional overlays closed. The main-camera processing rate remains the off switch.
+        swordTrackerEnabled || ROBDynamicDetectorRegistry.shared.processingFramesPerSecond(for: .mainCamera) > 0
     }
 
     @objc private func perceptionSettingsDidChange(_ notification: Notification) {
@@ -1184,6 +1180,7 @@ final class CameraViewController: NSViewController {
         let processingEnabled = ROBDynamicDetectorRegistry.shared
             .processingFramesPerSecond(for: .mainCamera) > 0
         if !processingEnabled {
+            ROBCopilotRoomAttention.invalidate()
             latestHumanObservations = []
             poseView.bodyPose_observations = []
             poseView.humanHandPose_observations = []
@@ -2019,6 +2016,7 @@ extension CameraViewController: CameraManagerDelegate {
         didChange state: CameraSourceState,
         detail: String?
     ) {
+        ROBCopilotRoomAttention.invalidate()
         cameraStatusState = state
         cameraStatusDetail = detail
         cameraStatusChangedAt = Date()

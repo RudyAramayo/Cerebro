@@ -291,7 +291,13 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
 
     @MainActor
     public func sendCopilotText(_ text: String, includeFrontCamera: Bool, completion: @escaping (String) -> Void) {
-        ROBAstraCopilot.shared.send(text, includeFrontCamera: includeFrontCamera, tool: { [weak self] name, args, reply in
+        sendCopilotText(text, includeFrontCamera: includeFrontCamera, voiceContext: [:], completion: completion)
+    }
+
+    @objc(sendCopilotText:includeFrontCamera:voiceContext:completion:)
+    @MainActor public func sendCopilotText(_ text: String, includeFrontCamera: Bool, voiceContext: [String: Any],
+                                            completion: @escaping (String) -> Void) {
+        ROBAstraCopilot.shared.send(text, includeFrontCamera: includeFrontCamera, voiceContext: voiceContext, tool: { [weak self] name, args, reply in
             guard let self, let dispatch = self.delegate?.robAI(_:copilotTool:arguments:reply:) else {
                 reply(["status": "unavailable", "detail": "Open the main Cerebro window to use robot tools."])
                 return

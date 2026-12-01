@@ -62,6 +62,19 @@ import Cocoa
     private var localDemandDeadline = 0.0
     private var localControlOwnsTorso = false
     private var nativePositionTarget: Int32?
+    private struct ReviewedTurn {
+        let start: Double
+        let target: Double
+        let stream: String
+        let deadline: TimeInterval
+        let previousMaximumSpeed: Double
+        let source: String
+        let ownerAvailable: () -> Bool
+        let reply: (NSDictionary) -> Void
+    }
+    private var reviewedTurn: ReviewedTurn?
+    var hasReviewedTurn: Bool { reviewedTurn != nil }
+
     private var arming = false
     private let modelID: String?
     private let referenceID: String?
@@ -329,6 +342,7 @@ import Cocoa
 
     func stop() {
         precondition(Thread.isMainThread)
+        if hasReviewedTurn { cancelReviewedTurn(); return }
         nativePositionTarget = nil
         pendingLocalDemand = nil; localDemandDeadline = 0; localControlOwnsTorso = false
         localLeverHeld = false; remoteBaseline = nil; remoteUntil = 0; motionUntil = 0
@@ -342,6 +356,7 @@ import Cocoa
     }
 
     func releaseLever() {
+        if hasReviewedTurn { cancelReviewedTurn(); return }
         if case .rate = pendingLocalDemand {
             // A released drag never becomes a delayed move after USB setup.
             stop(); return
@@ -369,6 +384,73 @@ import Cocoa
     func takeLocalControlAndTurn(to heading: Double) {
         guard heading.isFinite else { stop(); return }
         beginLocalDemand(.heading(heading))
+    }
+
+    func copilotStatus() -> NSDictionary {
+        var result: [String: Any] = ["source": usesLiveCamera ? "camera" : usesCountEstimate ? "tic_count_estimate" : "rehearsal",
+            "relative_limit_degrees": 15, "positive_is_left": true, "armed": isArmed, "motion_active": hasReviewedTurn]
+        let reason: String?
+        if !usesHardware { reason = "Torso Rotation has no hardware feedback source selected." }
+        else if reviewedTurn != nil || arming || isArmed || powerHoldRequested || powerRequestPending || localLeverHeld || pendingLocalDemand != nil || remoteBaseline != nil {
+            reason = "Another torso owner or motor power request is active."
+        } else if !hasFreshFeedback || !hasFreshTicFeedback || ticPosition?.velocity != 0 {
+            reason = "Fresh torso heading and stationary TIC feedback are required."
+        } else if debugCableMode && policy.cableReferenceHeading == nil {
+            reason = "The tether turn history is unknown."
+        } else { reason = armClearance() }
+        result["status"] = reason == nil ? "ready" : "blocked"
+        result["detail"] = reason ?? "Ready for a reviewed relative torso turn."
+        if let heading = policy.unwrappedHeading, hasFreshFeedback {
+            result["origin_degrees"] = heading
+            result["feedback_stream"] = policy.observation?.stream
+        }
+        return result as NSDictionary
+    }
+
+    @objc(startReviewedTurn:fromState:ownerAvailable:completion:)
+    func startReviewedTurn(_ degrees: Double, fromState reviewed: NSDictionary,
+                           ownerAvailable: @escaping () -> Bool, completion: @escaping (NSDictionary) -> Void) {
+        precondition(Thread.isMainThread)
+        let state = copilotStatus()
+        guard degrees.isFinite, degrees != 0, abs(degrees) <= 15,
+              ownerAvailable(), state["status"] as? String == "ready", reviewed["status"] as? String == "ready",
+              let source = state["source"] as? String, source == reviewed["source"] as? String,
+              let stream = state["feedback_stream"] as? String, stream == reviewed["feedback_stream"] as? String,
+              let start = reviewed["origin_degrees"] as? Double, let current = policy.unwrappedHeading,
+              abs(current - start) <= 0.3 else {
+            completion(["status": "blocked", "detail": "Torso feedback, ownership or the reviewed start changed."]); return
+        }
+        let target = start + degrees
+        let reference = policy.debugCableMode ? policy.cableReferenceHeading ?? current : current
+        let resolved = reference + ROBTorsoMotionPolicy.wrap(target - ROBTorsoMotionPolicy.wrap(reference))
+        guard abs(resolved-target) < 0.001 else {
+            completion(["status": "blocked", "detail": "The tether policy would choose a different, longer turn."]); return
+        }
+        let limit = policy.maximumSpeed
+        let now = ProcessInfo.processInfo.systemUptime
+        reviewedTurn = ReviewedTurn(start: start, target: target, stream: stream, deadline: now + 20,
+                                   previousMaximumSpeed: limit, source: source, ownerAvailable: ownerAvailable, reply: completion)
+        policy.maximumSpeed = min(8, limit)
+        localControlOwnsTorso = true
+        pendingLocalDemand = .heading(target)
+        localDemandDeadline = now + 2
+        startTimer(); advanceLocalDemand(); publish()
+    }
+
+    private func endReviewedTurn(_ status: String, detail: String) {
+        guard let turn = reviewedTurn else { return }
+        var receipt: [String: Any] = ["status": status, "detail": detail, "source": turn.source,
+                                      "requested_delta_degrees": turn.target - turn.start,
+                                      "physical_arrival_verified": false]
+        if hasFreshFeedback, let angle = policy.unwrappedHeading { receipt["feedback_delta_degrees"] = angle - turn.start }
+        reviewedTurn = nil
+        policy.maximumSpeed = turn.previousMaximumSpeed
+        stop()
+        turn.reply(receipt as NSDictionary)
+    }
+
+    func cancelReviewedTurn() {
+        endReviewedTurn("cancelled", detail: "The reviewed torso turn was interrupted.")
     }
 
     var animationPreviewReferenceHeading: Double {
@@ -476,7 +558,7 @@ import Cocoa
             if remoteBaseline != nil { remoteBaseline = nil; remoteUntil = 0; policy.hold() }
             return
         }
-        guard usesLiveCamera, hardwareReady, policy.armed,
+        guard !hasReviewedTurn, usesLiveCamera, hardwareReady, policy.armed,
               policy.hasFreshObservation(at: ProcessInfo.processInfo.systemUptime), !localControlOwnsTorso else { return }
         if remoteBaseline == nil { remoteBaseline = policy.unwrappedHeading }
         guard let remoteBaseline else { return }
@@ -546,6 +628,18 @@ import Cocoa
             simulatedSequence &+= 1
             _ = policy.observe(.init(heading: simulatedHeading, capturedAt: now, uncertainty: 0.1,
                                      stream: "explicit-rehearsal", sequence: simulatedSequence), now: now)
+        }
+        if let turn = reviewedTurn {
+            guard now < turn.deadline, turn.ownerAvailable(), hasFreshFeedback, hasFreshTicFeedback,
+                  policy.observation?.stream == turn.stream, localControlOwnsTorso, !localLeverHeld,
+                  remoteBaseline == nil, arming || pendingLocalDemand != nil || (hardwareReady && isArmed) else {
+                endReviewedTurn("blocked", detail: "Torso ownership, feedback or time limit ended the reviewed turn."); return
+            }
+            let tolerance = max(0.5, (policy.observation?.uncertainty ?? 0) * 2)
+            if animationTargetReached(turn.target), let heading = policy.unwrappedHeading,
+               abs(heading-turn.target) <= tolerance {
+                endReviewedTurn("completed", detail: "The selected torso feedback reached the reviewed heading tolerance."); return
+            }
         }
         advanceLocalDemand()
         if remoteBaseline != nil && now > remoteUntil { remoteBaseline = nil; policy.hold() }

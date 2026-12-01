@@ -376,6 +376,10 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 @property (nonatomic) NSInteger expectedPan;
 @property (nonatomic) NSTimeInterval deadline;
 @property (nonatomic) NSTimeInterval observationAfter;
+@property (nonatomic, strong) ROBCopilotRoomAttention *attention;
+@property (nonatomic, copy) NSString *viewpoint;
+@property (nonatomic) NSUInteger frameStages;
+@property (nonatomic) BOOL clipped;
 @end
 @implementation ROBCopilotCameraSession
 @end
@@ -411,6 +415,10 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 @property (nonatomic, strong) NSUUID *copilotVoiceInteractionID;
 @property (nonatomic, strong) NSUUID *copilotReviewToken;
 @property (nonatomic, strong) ROBCopilotCameraSession *copilotCameraSession;
+@property (nonatomic, copy) NSDictionary *copilotLastAttentionOutcome;
+@property (nonatomic, strong) NSUUID *copilotAttentionInvitationForInteraction;
+@property (nonatomic, strong) NSUUID *copilotMayOfferAttentionAfterReply;
+@property (nonatomic, strong) NSUUID *copilotAttentionReviewToken;
 @property (nonatomic, strong) ROBPersonTrackingObservation *copilotCameraPerson;
 @property (nonatomic) BOOL copilotPreviewRunning;
 @property (readwrite, retain) ROBInsta360DiagnosticsWindowController *insta360DiagnosticsWindowController;
@@ -1454,7 +1462,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 
 - (NSArray<NSString *> *)copilotCameraCommands
 {
-    return @[@"status", @"pan_left", @"pan_right", @"pan_left_right", @"glance", @"track_person"];
+    return @[@"status", @"orient", @"frame", @"attention"];
 }
 
 - (NSString *)copilotCameraOwnerBlock
@@ -1465,7 +1473,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         self.followPersonCoordinator.active || self.autonomyCoordinator.active || self.stageShowCoordinator.isRunning ||
         self.localArmRoutineCallID || self.pendingRobotActionRequests.count || self.handWaveFocusTimer ||
         [ROBLocalAgentBridge shared].cameraHoldActive || [ROBTorsoControlCenter shared].isLocalLeverHeld ||
-        [ROBTorsoControlCenter shared].isArmed || [ROBArmRoutineCoordinator shared].ownsPhysicalMotion ||
+        [ROBTorsoControlCenter shared].isArmed || [ROBTorsoControlCenter shared].hasReviewedTurn || [ROBArmRoutineCoordinator shared].ownsPhysicalMotion ||
         [ROBControllerArmApproval shared].isPending || [ROBRecycleMissionCoordinator shared].active ||
         [ROBAnimationPlayback shared].isRunning || [ROBShowMotionCoordinator shared].isRunning ||
         [ROBLeftArmTrial shared].isRunning || [ROBLeftArmTrial shared].isPreparingPreviewedCanObservation ||
@@ -1491,15 +1499,60 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     return self.copilotCameraPerson && age >= 0 && age <= 0.75;
 }
 
+// The standalone voice path may request native, calibrated camera framing. It
+// never borrows the uncalibrated exceptions used by specific controller routines.
+- (NSString *)copilotFramingBlock:(NSDictionary *)state viewpoint:(NSString *)viewpoint
+{
+    if (![state[@"calibration_confirmed"] boolValue])
+        return @"Standalone lower/upper neck framing requires confirmed neck calibration. Arbitrary lower and upper tilt angles are uncalibrated.";
+    NSArray<NSNumber *> *limits = state[@"framing_limits"];
+    NSInteger target = [viewpoint isEqual:@"hands"] ? ROBNeckSafetyArmInteractionUpperTarget : 5650;
+    if (limits.count != 5 || limits[1].integerValue > ROBNeckSafetyUprightLowerTarget ||
+        limits[2].integerValue < ROBNeckSafetyUprightLowerTarget || limits[3].integerValue > target ||
+        limits[4].integerValue < ROBPersonTrackingNeutralUpperTarget)
+        return @"Saved neck limits do not cover the native upright and camera framing positions.";
+    return nil;
+}
+
+- (NSDictionary *)copilotRoomAttentionStatus
+{
+    ROBCopilotCameraSession *session = self.copilotCameraSession;
+    NSMutableDictionary *status = [@{@"active":@(session.attention != nil)} mutableCopy];
+    if (session.attention) {
+        status[@"remaining_seconds"] = @(MAX(0.0, session.deadline - NSProcessInfo.processInfo.systemUptime));
+        status[@"legs_commanded"] = @(session.commandedDegrees.count);
+    }
+    if (self.copilotLastAttentionOutcome) status[@"last_outcome"] = self.copilotLastAttentionOutcome;
+    return status;
+}
+
 - (NSDictionary *)copilotCameraHeadStatus
 {
     NSMutableDictionary *state = [self.serialBox.reviewedCameraPanState mutableCopy] ?: [@{
         @"status":@"blocked", @"detail":@"The camera head controller is unavailable.", @"measured_motion":@NO
     } mutableCopy];
     if ([state[@"status"] isEqual:@"ready"]) {
-        NSString *reason = self.copilotCameraSession ? @"A reviewed camera session is active." : [self copilotCameraOwnerBlock];
+        NSString *reason = self.copilotCameraSession && !self.copilotCameraSession.attention ? @"A reviewed camera session is active." : [self copilotCameraOwnerBlock];
         if (reason) { state[@"status"] = @"blocked"; state[@"detail"] = reason; }
     }
+    double scale = [state[@"targets_per_degree"] doubleValue];
+    if ([state[@"min_pan"] integerValue] > 0 && scale > 0) {
+        double origin = [state[@"pan"] doubleValue];
+        state[@"pan_offset_range_degrees"] = @[@(([state[@"min_pan"] doubleValue] - origin) / scale),
+                                                @(([state[@"max_pan"] doubleValue] - origin) / scale)];
+    }
+    NSMutableArray *availableViews = [NSMutableArray array];
+    NSMutableDictionary *viewBlocks = [NSMutableDictionary dictionary];
+    for (NSString *viewpoint in @[@"hands", @"work_surface"]) {
+        NSString *reason = [self copilotFramingBlock:state viewpoint:viewpoint];
+        if (!reason && ![state[@"status"] isEqual:@"ready"]) reason = state[@"detail"];
+        if (reason) viewBlocks[viewpoint] = reason; else [availableViews addObject:viewpoint];
+    }
+    state[@"neck_framing"] = @{@"status":availableViews.count ? @"ready" : @"blocked",
+        @"viewpoints":availableViews, @"blocked_viewpoints":viewBlocks, @"axes":@[@"pan", @"lower_neck", @"upper_neck"],
+        @"detail":availableViews.count ? @"Reviewed native camera viewpoints are available." : viewBlocks[@"hands"]};
+    state[@"attention_scene"] = ROBCopilotRoomAttention.sceneStatus;
+    state[@"room_attention"] = self.copilotRoomAttentionStatus;
     state[@"front_image_ready"] = @([CameraViewController copilotFrontImageReady]);
     state[@"single_fresh_person"] = @([self hasFreshCopilotCameraPerson]);
     return state;
@@ -1510,15 +1563,56 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     ROBCopilotCameraSession *session = self.copilotCameraSession;
     if (!session) return;
     self.copilotCameraSession = nil;
-    session.reply(@{@"status":status, @"detail":detail, @"command":session.command,
+    NSMutableDictionary *result = [@{@"status":status, @"detail":detail, @"command":session.command,
         @"legs_commanded":@(session.commandedDegrees.count), @"commanded_offsets_degrees":session.commandedDegrees.copy,
-        @"positive_is_left":@YES, @"measured_motion":@NO});
+        @"positive_is_left":@YES, @"clipped_to_envelope":@(session.clipped), @"measured_motion":@NO} mutableCopy];
+    if (session.viewpoint) {
+        result[@"viewpoint"] = session.viewpoint;
+        result[@"command_stages_sent"] = @(session.frameStages);
+        NSDictionary *state = self.serialBox.reviewedCameraPanState;
+        if (state) result[@"commanded_neck"] = [state dictionaryWithValuesForKeys:@[@"pan", @"lower", @"upper"]];
+    }
+    if (session.attention) self.copilotLastAttentionOutcome = result.copy;
+    if (session.reply) session.reply(result);
+}
+
+- (void)advanceCopilotFraming:(ROBCopilotCameraSession *)session
+{
+    NSDictionary *state = self.serialBox.reviewedCameraPanState;
+    NSString *block = [self copilotCameraOwnerBlock] ?: [self copilotFramingBlock:state viewpoint:session.viewpoint];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    BOOL settling = now < self.serialBox.neckCommandReadyAtUptime;
+    if (!block && ([state[@"revision"] unsignedIntegerValue] != session.expectedRevision ||
+         ![state[@"framing_limits"] isEqual:session.startingState[@"framing_limits"]]))
+        block = @"The reviewed camera framing pose or configuration changed.";
+    if (!block && now >= session.deadline) block = @"The native camera framing sequence timed out.";
+    if (!block && !settling && ![state[@"status"] isEqual:@"ready"]) block = state[@"detail"] ?: @"Neck unavailable.";
+    if (block) { [self finishCopilotCamera:@"blocked" detail:block]; return; }
+    if (!settling) {
+        BOOL hands = [session.viewpoint isEqual:@"hands"];
+        BOOL ready = hands ? self.serialBox.prepareNeckForArmInteraction : self.serialBox.prepareNeckForArmInspection;
+        NSDictionary *updated = self.serialBox.reviewedCameraPanState;
+        NSUInteger revision = [updated[@"revision"] unsignedIntegerValue];
+        if (revision != session.expectedRevision) session.frameStages++;
+        session.expectedRevision = revision;
+        if (ready) {
+            [self finishCopilotCamera:session.frameStages ? @"commanded" : @"completed"
+                detail:@"The native neck command reached its reviewed framing targets and settling time."];
+            return;
+        }
+    }
+    NSTimeInterval delay = MIN(0.25, MAX(0.08, self.serialBox.neckCommandReadyAtUptime - now + 0.05));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.copilotCameraSession == session) [self advanceCopilotFraming:session];
+    });
 }
 
 - (void)advanceCopilotCamera:(ROBCopilotCameraSession *)session
 {
     if (self.copilotCameraSession != session) return;
+    if (session.viewpoint) { [self advanceCopilotFraming:session]; return; }
     BOOL track = [session.command isEqual:@"track_person"];
+    BOOL observing = track || session.attention != nil;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     NSDictionary *state = self.serialBox.reviewedCameraPanState;
     NSString *block = [self copilotCameraOwnerBlock];
@@ -1533,10 +1627,15 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         block = @"The reviewed head pose or pan envelope changed. Remaining camera commands were cancelled.";
     if (!block && track && ![self hasFreshCopilotCameraPerson])
         block = @"Tracking ended because the front camera lost its single fresh body-pose observation.";
+    if (!block && session.attention && ![ROBCopilotRoomAttention.sceneStatus[@"available"] boolValue])
+        block = @"Room attention ended because a fresh front-camera scene is unavailable.";
     if (block) { [self finishCopilotCamera:@"blocked" detail:block]; return; }
-    if (track && now >= session.deadline) {
+    if (!observing && now >= session.deadline) {
+        [self finishCopilotCamera:@"blocked" detail:@"The reviewed pan sequence expired before its remaining commands."]; return;
+    }
+    if (observing && now >= session.deadline) {
         [self finishCopilotCamera:session.commandedDegrees.count ? @"commanded" : @"completed"
-            detail:@"The eight-second camera tracking window ended."]; return;
+            detail:session.attention ? @"The forty-five-second camera attention window ended." : @"The eight-second camera tracking window ended."]; return;
     }
     NSInteger origin = [start[@"pan"] integerValue];
     double scale = [start[@"targets_per_degree"] doubleValue];
@@ -1549,7 +1648,16 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
             next = MAX(session.targets.firstObject.integerValue, MIN(session.targets.lastObject.integerValue,
                        session.expectedPan + (x < 0.5 ? step : -step)));
         }
-    } else if (!settling && !track) {
+    } else if (!settling && session.attention) {
+        NSNumber *offset = [session.attention nextPanAt:now since:session.observationAfter
+            current:(session.expectedPan - origin) / scale leftLimit:(session.targets.lastObject.integerValue - origin) / scale
+            rightLimit:(session.targets.firstObject.integerValue - origin) / scale];
+        if (offset && isfinite(offset.doubleValue)) {
+            double target = MAX(session.targets.firstObject.doubleValue, MIN(session.targets.lastObject.doubleValue,
+                                origin + offset.doubleValue * scale));
+            next = (NSInteger)lround(target);
+        }
+    } else if (!settling && !observing) {
         next = session.targets[session.commandedDegrees.count].integerValue;
     }
     if (next != session.expectedPan) {
@@ -1562,11 +1670,11 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         self.torsoControlsViewController.headPan.integerValue = next;
         [session.commandedDegrees addObject:@((next - origin) / scale)];
         session.observationAfter = self.serialBox.neckCommandReadyAtUptime;
-        if (!track && session.commandedDegrees.count == session.targets.count) {
+        if (!observing && session.commandedDegrees.count == session.targets.count) {
             [self finishCopilotCamera:@"commanded" detail:@"The native controller sent the reviewed camera-head targets."]; return;
         }
     }
-    NSTimeInterval delay = track ? 0.12 : MAX(0.08, self.serialBox.neckCommandReadyAtUptime - now + 0.1);
+    NSTimeInterval delay = observing ? 0.12 : MAX(0.08, self.serialBox.neckCommandReadyAtUptime - now + 0.1);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self advanceCopilotCamera:session];
     });
@@ -1575,52 +1683,173 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 - (void)handleCopilotCamera:(NSDictionary *)args reply:(void (^)(NSDictionary *))reply
 {
     NSString *command = args[@"command"];
-    if (args.count != 1 || ![command isKindOfClass:NSString.class] || ![[self copilotCameraCommands] containsObject:command]) {
-        reply(@{@"status":@"rejected", @"detail":@"Choose a supported camera command."}); return;
+    BOOL orient = [command isEqual:@"orient"], frame = [command isEqual:@"frame"];
+    NSArray *legacy = @[@"pan_left", @"pan_right", @"pan_left_right", @"glance", @"track_person"];
+    if (![[self copilotCameraCommands] containsObject:command ?: @""] && ![legacy containsObject:command ?: @""]) {
+        reply(@{@"status":@"rejected", @"detail":@"Unknown camera operation."}); return;
     }
+    NSArray *offsets = args[@"pan_offsets_degrees"];
+    NSString *viewpoint = args[@"viewpoint"];
+    BOOL valid = args.count == ((orient || frame) ? 2 : 1);
+    if (orient) {
+        valid = valid && [offsets isKindOfClass:NSArray.class] && offsets.count >= 1 && offsets.count <= 4;
+        if (valid) for (id v in offsets) {
+            if (![v isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)v) == CFBooleanGetTypeID() ||
+                !isfinite([v doubleValue]) || fabs([v doubleValue]) > 360) { valid = NO; break; }
+        }
+    }
+    if (frame) valid = valid && [@[@"hands", @"work_surface"] containsObject:viewpoint ?: @""];
+    if (!valid) { reply(@{@"status":@"rejected", @"detail":@"Camera arguments do not match the requested operation."}); return; }
+    if ([command isEqual:@"attention"] && self.copilotCameraSession.attention) {
+        reply(@{@"status":@"active", @"room_attention":self.copilotRoomAttentionStatus,
+                @"detail":@"The approved room-attention interval is already active."}); return;
+    }
+    if (![command isEqual:@"status"] && ![command isEqual:@"attention"])
+        [self endCopilotRoomAttention:@"A new camera request superseded room attention."];
     NSDictionary *head = [self copilotCameraHeadStatus];
     if ([command isEqual:@"status"] || ![head[@"status"] isEqual:@"ready"]) { reply(head); return; }
     NSDictionary *start = self.serialBox.reviewedCameraPanState;
-    BOOL track = [command isEqual:@"track_person"], glance = [command isEqual:@"glance"];
-    BOOL left = [@[@"pan_left", @"pan_left_right", @"glance"] containsObject:command];
-    BOOL right = [@[@"pan_right", @"pan_left_right"] containsObject:command];
-    NSInteger origin = [start[@"pan"] integerValue];
-    double scale = [start[@"targets_per_degree"] doubleValue];
-    NSInteger step = (NSInteger)floor((glance ? 4 : 8) * scale + 1e-7);
-    NSInteger upper = MIN([start[@"max_pan"] integerValue], origin + step);
-    NSInteger lower = MAX([start[@"min_pan"] integerValue], origin - step);
-    if ((left && upper <= origin) || (right && lower >= origin) || (track && upper == lower)) {
-        reply(@{@"status":@"blocked", @"detail":@"The starting head pose has no travel on a requested side. No pan command was sent."}); return;
-    }
+    NSString *framingBlock = frame ? [self copilotFramingBlock:start viewpoint:viewpoint] : nil;
+    if (framingBlock) { reply(@{@"status":@"blocked", @"detail":framingBlock}); return; }
+    BOOL track = [command isEqual:@"track_person"], attention = [command isEqual:@"attention"];
     if (track && ![self hasFreshCopilotCameraPerson]) {
         reply(@{@"status":@"blocked", @"detail":@"Tracking needs one visible person and fresh main-camera Body Pose detections."}); return;
     }
-    NSMutableArray *targets = [NSMutableArray array];
-    NSMutableArray *directions = [NSMutableArray array];
-    double leftAngle = (upper - origin) / scale, rightAngle = (origin - lower) / scale;
-    if (left) { [targets addObject:@(upper)]; [directions addObject:[NSString stringWithFormat:@"%.1f degrees left", leftAngle]]; }
-    if (right) { [targets addObject:@(lower)]; [directions addObject:[NSString stringWithFormat:@"%.1f degrees right", rightAngle]]; }
-    if (glance) [targets addObject:@(origin)];
-    NSString *action = [NSString stringWithFormat:@"turning the front camera head %@ of its starting position",
-                        [directions componentsJoinedByString:@", then "]];
-    if (glance) action = [NSString stringWithFormat:@"glancing %.1f degrees left with the front camera head, then returning to its starting position", leftAngle];
-    if (track) {
-        targets = [@[@(lower), @(upper)] mutableCopy];
-        action = [NSString stringWithFormat:@"tracking one person's head horizontally for up to eight seconds, within %.1f degrees left and %.1f degrees right of the starting camera position", leftAngle, rightAngle];
+    if (attention && ![head[@"attention_scene"][@"available"] boolValue]) {
+        reply(@{@"status":@"blocked", @"detail":@"Room attention needs a fresh local front-camera scene."}); return;
     }
+    NSInteger origin = [start[@"pan"] integerValue], minimum = [start[@"min_pan"] integerValue], maximum = [start[@"max_pan"] integerValue];
+    double scale = [start[@"targets_per_degree"] doubleValue];
+    if (!(isfinite(scale) && scale > 0 && minimum > 0 && origin >= minimum && origin <= maximum)) {
+        reply(@{@"status":@"blocked", @"detail":@"The starting neck pose has no usable pan envelope."}); return;
+    }
+    NSMutableArray<NSNumber *> *targets = [NSMutableArray array];
+    NSMutableArray<NSString *> *directions = [NSMutableArray array];
+    BOOL clipped = NO;
+    NSString *action;
+    if (frame) {
+        action = [NSString stringWithFormat:@"centering the head, staging the lower neck upright and tilting the upper camera toward %@",
+            [viewpoint isEqual:@"hands"] ? @"the hands" : @"the work surface"];
+    } else if (attention || track) {
+        NSInteger radius = (NSInteger)floor(8 * scale + 1e-7);
+        NSInteger lower = MAX(minimum, origin - radius), upper = MIN(maximum, origin + radius);
+        if (lower == upper) { reply(@{@"status":@"blocked", @"detail":@"The camera head has no pan travel."}); return; }
+        [targets addObjectsFromArray:@[@(lower), @(upper)]];
+        NSString *behavior = attention ? @"observing the room, surveying empty views and orienting toward one visible head for up to forty-five seconds" :
+            @"tracking one person's head horizontally for up to eight seconds";
+        action = [NSString stringWithFormat:@"%@, within %.1f degrees left and %.1f degrees right of the starting camera position",
+            behavior, (upper - origin) / scale, (origin - lower) / scale];
+    } else {
+        // Older native callers retain their reviewed movements. Astra supplies its own offsets.
+        if (!orient) offsets = @{@"pan_left":@[@8], @"pan_right":@[@(-8)], @"pan_left_right":@[@8,@(-8)], @"glance":@[@4,@0]}[command];
+        NSInteger previous = origin;
+        for (NSNumber *offset in offsets) {
+            double raw = offset.doubleValue * scale;
+            NSInteger delta = (NSInteger)copysign(floor(MIN(fabs(raw), 32768.0) + 1e-7), raw);
+            NSInteger requested = origin + delta;
+            NSInteger target = MAX(minimum, MIN(maximum, requested));
+            clipped |= target != requested;
+            if (!orient && offset.doubleValue != 0 && target == origin) {
+                reply(@{@"status":@"blocked", @"detail":@"The starting head pose has no travel on a requested side."}); return;
+            }
+            if (target == previous) continue;
+            [targets addObject:@(target)];
+            NSString *direction = target == origin ? @"back to the starting position" :
+                [NSString stringWithFormat:@"%.1f degrees %@", fabs((target - origin) / scale), target > origin ? @"left" : @"right"];
+            [directions addObject:direction];
+            previous = target;
+        }
+        if (!targets.count) { reply(@{@"status":clipped ? @"blocked" : @"completed", @"detail":clipped ?
+            @"The head is already at the achievable limit for that request." : @"The requested offsets already match the starting head command.",
+            @"legs_commanded":@0, @"clipped_to_envelope":@(clipped), @"measured_motion":@NO}); return; }
+        action = [NSString stringWithFormat:@"turning the front camera head %@ relative to its starting position",
+                  [directions componentsJoinedByString:@", then "]];
+    }
+    BOOL existingReview = self.copilotReviewToken != nil;
     NSString *cue = [NSString stringWithFormat:@"Start filming now. ROB will begin %@.", action];
     [self reviewCopilotAction:action cue:cue perform:^{
         if (self.copilotCameraSession || ![self.serialBox.reviewedCameraPanState isEqual:start] || [self copilotCameraOwnerBlock]) {
             reply(@{@"status":@"blocked", @"detail":@"Camera head readiness or ownership changed during the spoken review."}); return;
         }
         ROBCopilotCameraSession *session = [ROBCopilotCameraSession new];
-        session.command = command; session.startingState = start; session.targets = targets;
+        session.command = command; session.startingState = start; session.targets = targets.copy;
+        session.clipped = clipped; session.viewpoint = viewpoint;
+        if (attention) session.attention = [ROBCopilotRoomAttention new];
         session.expectedPan = origin; session.expectedRevision = [start[@"revision"] unsignedIntegerValue];
         session.commandedDegrees = [NSMutableArray array]; session.reply = reply;
         session.observationAfter = NSProcessInfo.processInfo.systemUptime;
-        session.deadline = session.observationAfter + 8;
+        session.deadline = session.observationAfter + (track ? 8 : attention ? 45 : 30);
         self.copilotCameraSession = session;
         [self advanceCopilotCamera:session];
+        if (attention && self.copilotCameraSession == session) {
+            // The reviewed native session owns future ticks. Release this model turn
+            // so the operator can keep talking while the local camera attends.
+            session.reply = nil;
+            reply(@{@"status":@"active", @"room_attention":self.copilotRoomAttentionStatus,
+                    @"detail":@"Room attention began for up to forty-five seconds. The microphone can receive the next request."});
+        }
+    } reply:reply];
+    if (attention && !existingReview && self.copilotReviewToken) self.copilotAttentionReviewToken = self.copilotReviewToken;
+}
+
+static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
+{
+    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() &&
+        isfinite([value doubleValue]) && [value doubleValue] >= minimum && [value doubleValue] <= maximum;
+}
+
+- (NSString *)copilotTorsoOwnerBlockAllowingRoomAttention:(BOOL)preemptible
+{
+    if (![[ROBBubbleRuntime shared] accessoryOutputsParkedForCamera])
+        return @"The accessory relay outputs must remain parked for a torso turn.";
+    if (![self.serialBox.masterControllerID isEqual:@"Brain"] || self.runtimeIsShuttingDown ||
+        (self.copilotCameraSession && !(preemptible && self.copilotCameraSession.attention)) ||
+        self.followPersonCoordinator.active || self.autonomyCoordinator.active ||
+        self.stageShowCoordinator.isRunning || self.localArmRoutineCallID || self.pendingRobotActionRequests.count ||
+        [ROBLocalAgentBridge shared].cameraHoldActive || [ROBArmRoutineCoordinator shared].ownsPhysicalMotion ||
+        [ROBControllerArmApproval shared].isPending || [ROBControllerArmApproval shared].standingLocalCanCampaignActive ||
+        [ROBControllerArmApproval shared].standingCanCampaignMayHoldPayload ||
+        [ROBRecycleMissionCoordinator shared].active || [ROBAnimationPlayback shared].isRunning ||
+        [ROBShowMotionCoordinator shared].isRunning || [ROBAmberGestureExecutor shared].isExecuting ||
+        [ROBGripperStartupCalibration shared].isRunning || [ROBNeckQRCalibration shared].isRunning ||
+        [ROBAmberStackMaintenanceController shared].isRunning)
+        return @"Another controller, routine or unresolved arm payload owns body motion.";
+    if (![ROBArmRoutineCoordinator shared].copilotPersonClearance)
+        return @"Fresh front-camera person and hand clearance is required for a torso turn.";
+    return nil;
+}
+
+- (NSDictionary *)copilotTorsoStatus
+{
+    NSMutableDictionary *result = [[[ROBTorsoControlCenter shared] copilotStatus] mutableCopy];
+    if ([result[@"status"] isEqual:@"ready"]) {
+        NSString *block = [self copilotTorsoOwnerBlockAllowingRoomAttention:YES];
+        if (block) { result[@"status"] = @"blocked"; result[@"detail"] = block; }
+    }
+    if (self.copilotCameraSession.attention) result[@"room_attention_yields_to_turn"] = @YES;
+    return result;
+}
+
+- (void)handleCopilotTorso:(NSDictionary *)arguments reply:(void (^)(NSDictionary *))reply
+{
+    id command = arguments[@"command"];
+    if ([command isEqual:@"status"] && arguments.count == 1) { reply([self copilotTorsoStatus]); return; }
+    id amount = arguments[@"degrees"];
+    if (![command isEqual:@"turn_relative"] || arguments.count != 2 || !ROBCopilotFiniteNumber(amount, -15, 15) ||
+        [amount doubleValue] == 0) {
+        reply(@{@"status":@"rejected", @"detail":@"Request one relative turn of up to fifteen degrees."}); return;
+    }
+    [self endCopilotRoomAttention:@"A torso request superseded room attention."];
+    NSDictionary *state = [self copilotTorsoStatus];
+    if (![state[@"status"] isEqual:@"ready"]) { reply(state); return; }
+    double degrees = [amount doubleValue];
+    NSString *motion = [NSString stringWithFormat:@"turning the torso %@ degrees %@ with both arms held, at up to eight degrees per second. Watch the entire arm sweep and approve only with people, objects and cables clear",
+                        @(fabs(degrees)), degrees > 0 ? @"left" : @"right"];
+    NSString *cue = [NSString stringWithFormat:@"Start filming now. ROB will turn its torso %@ degrees %@.", @(fabs(degrees)), degrees > 0 ? @"left" : @"right"];
+    [self reviewCopilotAction:motion cue:cue perform:^{
+        [[ROBTorsoControlCenter shared] startReviewedTurn:degrees fromState:state ownerAvailable:^BOOL{
+            return [self copilotTorsoOwnerBlockAllowingRoomAttention:NO] == nil;
+        } completion:reply];
     } reply:reply];
 }
 
@@ -1628,6 +1857,17 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         reply:(void (^)(NSDictionary *))reply
 {
     NSAssert([NSThread isMainThread], @"Copilot native tools use the main thread");
+    if ([name isEqual:@"torso_control"]) { [self handleCopilotTorso:arguments reply:reply]; return; }
+    if ([name isEqual:@"arm_reach_preview"]) {
+        id side = arguments[@"arm"];
+        if (arguments.count != 4 || ![@[@"left", @"right"] containsObject:side ?: NSNull.null] ||
+            !ROBCopilotFiniteNumber(arguments[@"forward_cm"], -10, 10) ||
+            !ROBCopilotFiniteNumber(arguments[@"left_cm"], -10, 10) || !ROBCopilotFiniteNumber(arguments[@"up_cm"], -10, 10)) {
+            reply(@{@"status":@"rejected", @"detail":@"A reach preview needs the physical arm and three numeric centimeter offsets."}); return;
+        }
+        [[ROBArmRoutineCoordinator shared] previewReachForArm:side forwardCM:[arguments[@"forward_cm"] doubleValue]
+                leftCM:[arguments[@"left_cm"] doubleValue] upCM:[arguments[@"up_cm"] doubleValue] completion:reply]; return;
+    }
     if ([name isEqualToString:@"camera_control"]) {
         [self handleCopilotCamera:arguments reply:reply];
         return;
@@ -1644,23 +1884,34 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     BOOL arm = [name isEqualToString:@"arm_control"];
     BOOL loiter = [name isEqualToString:@"loiter_control"];
     NSString *command = [arguments[@"command"] isKindOfClass:NSString.class] ? arguments[@"command"] : @"";
-    NSArray *arms = @[@"status", @"grab", @"left_search_workspace", @"left_recycle_can", @"right_pickup_can"];
+    NSArray *arms = @[@"status", @"prepare", @"grab", @"left_search_workspace", @"left_recycle_can", @"right_pickup_can", @"right_recycle_can"];
     NSArray *base = @[@"status", @"start", @"pause", @"resume", @"turn_left", @"turn_right"];
     NSString *target = [arguments[@"object"] isKindOfClass:NSString.class] ? arguments[@"object"] : @"";
     BOOL hasObject = arguments[@"object"] != nil;
     BOOL validArm = arm && [arms containsObject:command] && arguments.count == (hasObject ? 2 : 1) &&
         (!hasObject || ([command isEqualToString:@"grab"] && target.length > 0 && target.length <= 160));
+    id duration = arguments[@"duration_seconds"] ?: @30;
+    id radius = arguments[@"radius_m"] ?: @1;
+    BOOL validStart = [command isEqual:@"start"] && arguments.count == 1 + (arguments[@"duration_seconds"] != nil) + (arguments[@"radius_m"] != nil) &&
+        ROBCopilotFiniteNumber(duration, 1, 30) && floor([duration doubleValue]) == [duration doubleValue] && ROBCopilotFiniteNumber(radius, 0.25, 1);
     BOOL validLoiter = loiter && [base containsObject:command] &&
-        ([@[@"status", @"start"] containsObject:command] ? arguments.count == 1 :
+        ([command isEqual:@"start"] ? validStart : [command isEqual:@"status"] ? arguments.count == 1 :
          (arguments.count == 2 && [arguments[@"session_id"] isKindOfClass:NSString.class]));
     if (!(capabilities && arguments.count == 0) && !validArm && !validLoiter) {
         reply(@{@"status": @"rejected", @"detail": @"Unsupported copilot tool or arguments."});
         return;
     }
+    if ((validArm || validLoiter) && ![command isEqual:@"status"]) {
+        [self endCopilotRoomAttention:@"A new physical task superseded room attention."];
+    }
     if (capabilities || (arm && [command isEqualToString:@"status"])) {
         NSDictionary *current = [[ROBArmRoutineCoordinator shared] capabilitySnapshot];
         NSDictionary *campaign = [ROBControllerArmApproval shared].standingLocalCanCampaignState;
         reply(@{@"status": capabilities ? @"available" : (current[@"status"] ?: @"unknown"), @"arm_status": current[@"status"] ?: @"unknown", @"arm_commands": arms, @"loiter_commands": base,
+                @"room_attention": [ROBCopilotRoomAttention sceneStatus],
+                @"physical_arms": [[ROBArmRoutineCoordinator shared] copilotArmInventory], @"torso_yaw": [self copilotTorsoStatus],
+                @"treads": @{@"physical_sides":@[@"left", @"right"], @"tool":@"loiter_control", @"base_link_connected":@(self.serialBox.basePortConnected),
+                             @"roam_active":@(self.autonomyCoordinator.active), @"fresh_lidar_required":@YES, @"direct_tread_speeds":@NO},
                 @"camera_head": [self copilotCameraHeadStatus], @"camera_commands": [self copilotCameraCommands],
                 @"arm_vision_ready": current[@"camera_ready"] ?: @NO, @"arm_gateway_ready": current[@"gateway_ready"] ?: @NO,
                 @"camera_ready": current[@"camera_ready"] ?: @NO, @"gateway_ready": current[@"gateway_ready"] ?: @NO,
@@ -1681,7 +1932,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     BOOL (^ownedElsewhere)(void) = ^BOOL{
         NSString *baseOwner = self.serialBox.masterControllerID;
         BOOL validBaseOwner = [baseOwner isEqual:@"Brain"] || (!startsRoam && loiter && [baseOwner isEqual:@"Autonomous"]);
-        return !validBaseOwner || (loiter && !self.serialBox.basePortConnected) ||
+        return ![[ROBBubbleRuntime shared] accessoryOutputsParkedForCamera] || self.copilotCameraSession || [ROBTorsoControlCenter shared].hasReviewedTurn || [ROBTorsoControlCenter shared].isArmed || !validBaseOwner || (loiter && !self.serialBox.basePortConnected) ||
             [ROBAmberGestureExecutor shared].isExecuting || [ROBGripperStartupCalibration shared].isRunning ||
             [ROBTorsoControlCenter shared].isLocalLeverHeld || self.runtimeIsShuttingDown || self.stageShowCoordinator.isRunning ||
             self.localArmRoutineCallID != nil || self.pendingRobotActionRequests.count > 0 ||
@@ -1714,11 +1965,13 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         return;
     }
     NSDictionary *actions = @{
+        @"prepare": @"bringing both empty arms to their taught front pose, calibrating the grippers if needed and opening both jaws. Approve only with both jaws empty and people, cables and the entire route clear",
         @"grab": @"bringing both arms forward, calibrating the empty grippers if needed, opening both grippers, and attempting a camera-checked grip of the centered object. Approve only with both jaws empty and people clear",
         @"left_search_workspace": @"a neck-camera search for a can and an orange bucket",
         @"left_recycle_can": @"a left-arm experimental empty-can search, pickup and transfer to the orange bucket",
         @"right_pickup_can": @"a right-arm search for one nearby empty can, a grasp attempt and a short lift ending in hold. Approve only with both jaws visibly empty and people clear",
-        @"start": @"a base roam for up to thirty seconds within one meter at ten percent speed, subject to fresh lidar and obstacle checks",
+        @"right_recycle_can": @"a right-arm experimental empty-can search, pickup and transfer to the orange bucket",
+        @"start": [NSString stringWithFormat:@"a base roam for up to %@ seconds within %@ meters at ten percent speed, subject to fresh lidar and obstacle checks", duration, radius],
         @"resume": @"resuming the existing authorized base roam",
         @"turn_left": @"a bounded left base turn in the existing roam session",
         @"turn_right": @"a bounded right base turn in the existing roam session"
@@ -1746,7 +1999,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
             return;
         }
         if (loiter) {
-            reply(startsRoam ? [self.autonomyCoordinator startSpokenCopilotRoam] :
+            reply(startsRoam ? [self.autonomyCoordinator startSpokenCopilotRoamForSeconds:[duration integerValue] radiusMeters:[radius doubleValue]] :
                   [self.autonomyCoordinator applyLoiterControl:arguments callID:owner]);
             return;
         }
@@ -1777,6 +2030,12 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
                 NSDictionary *reasons = @{
                     @"An unresolved payload may be held.": @"The grippers may hold an object.",
                     @"A can campaign is paused or occupied.": @"A can campaign is paused or occupied.",
+                    @"A current, active right-arm can campaign with empty jaws is required.":
+                        @"This pickup route needs an active right-arm can campaign and empty jaws.",
+                    @"A fresh camera frame is still required before dispatch.":
+                        @"A fresh camera frame is required before dispatch.",
+                    @"A fresh enrolled RGB-D frame is required to prepare this local recycling job.":
+                        @"Recycling needs a fresh registered color and depth image.",
                     @"The arm gateway is not authenticated.": @"The arm gateway is not authenticated.",
                     @"The arm gateway session is not authenticated.": @"The arm gateway is not authenticated.",
                     @"The gateway session changed during arm preflight.": @"The arm gateway changed during the check.",
@@ -1801,6 +2060,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     if (![token isEqual:self.copilotReviewToken]) { return; }
     void (^reply)(NSDictionary *) = self.copilotReviewReply;
     self.copilotReviewToken = nil;
+    self.copilotAttentionReviewToken = nil;
     self.copilotReviewReply = nil;
     self.copilotMotionReview = nil;
     self.copilotVoiceDecision = nil;
@@ -1811,6 +2071,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 - (void)reviewCopilotAction:(NSString *)action cue:(NSString *)cue perform:(void (^)(void))perform
                       reply:(void (^)(NSDictionary *))reply
 {
+    self.copilotMayOfferAttentionAfterReply = nil;
     if (self.copilotReviewToken || !self.speechBox.isLocalCopilotVoiceReady || !ROBCopilotFilmingNotice.configured) {
         NSString *why = !ROBCopilotFilmingNotice.configured
             ? @"Set the filming group in Astra Copilot settings before requesting motion."
@@ -1847,6 +2108,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
                     return;
                 }
                 self.copilotReviewToken = nil;
+                self.copilotAttentionReviewToken = nil;
                 self.copilotMotionReview = nil;
                 self.copilotReviewReply = nil;
                 [self publishCopilotVoiceStatus:@"Filming cue complete. Checking native motion conditions."];
@@ -1875,8 +2137,19 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     });
 }
 
+- (void)endCopilotRoomAttention:(NSString *)reason
+{
+    if (self.copilotCameraSession.attention) [self finishCopilotCamera:@"cancelled" detail:reason];
+}
+
+- (void)copilotAttentionTransportEnded:(NSNotification *)notification
+{
+    [self endCopilotRoomAttention:@"The signed-in conversation was interrupted."];
+}
+
 - (void)copilotToolCancelled:(NSNotification *)notification
 {
+    [[ROBTorsoControlCenter shared] cancelReviewedTurn];
     [self finishCopilotCamera:@"cancelled" detail:@"Camera session cancelled."];
     if (self.copilotReviewToken) {
         [self finishCopilotReview:self.copilotReviewToken status:@"cancelled" detail:@"Current voice review cancelled."];
@@ -1889,8 +2162,10 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 
 - (void)copilotWorkspaceWillSleep:(NSNotification *)notification
 {
+    [self endCopilotRoomAttention:@"The Mac is going to sleep."];
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
+    self.copilotAttentionInvitationForInteraction = nil;
     self.copilotSpokenTurn = nil;
     [self.robAI cancelCopilot];
 }
@@ -3254,23 +3529,42 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     });
 }
 
-- (void)readCopilotConversationReply:(NSString *)reply interaction:(NSUUID *)interaction
+- (NSString *)copilotRoomAttentionInvitation
+{
+    return @"Shall I watch the room while we talk?";
+}
+
+- (void)readCopilotConversationReply:(NSString *)reply interaction:(NSUUID *)interaction offerAttention:(BOOL)eligible
 {
     if (![interaction isEqual:self.copilotVoiceInteractionID] || self.copilotVoiceAttentionUntil == 0 ||
         self.runtimeIsShuttingDown) { return; }
-    BOOL queued = [self.speechBox sayCopilotReadback:reply completion:^(BOOL finished) {
+    BOOL offer = eligible && !self.copilotReviewToken && !self.copilotCameraSession &&
+        [[ROBCopilotRoomAttention sceneStatus][@"available"] boolValue] &&
+        [[self copilotCameraHeadStatus][@"status"] isEqual:@"ready"];
+    NSString *spoken = offer ? [NSString stringWithFormat:@"%@ %@", reply, self.copilotRoomAttentionInvitation] : reply;
+    if (offer) [self publishCopilotVoiceStatus:spoken];
+    BOOL queued = [self.speechBox sayCopilotReadback:spoken completion:^(BOOL finished) {
+        if (![interaction isEqual:self.copilotVoiceInteractionID]) return;
+        if (offer && finished) self.copilotAttentionInvitationForInteraction = interaction;
         [self armCopilotConversationIdleTimer:interaction];
     }];
     if (!queued) { [self armCopilotConversationIdleTimer:interaction]; }
+}
+
+- (void)readCopilotConversationReply:(NSString *)reply interaction:(NSUUID *)interaction
+{
+    [self readCopilotConversationReply:reply interaction:interaction offerAttention:NO];
 }
 
 - (void)closeCopilotVoiceConversationWithAcknowledgement:(BOOL)acknowledge
 {
     BOOL pending = self.copilotSpokenTurn || self.copilotReviewToken;
     BOOL active = self.copilotVoiceInteractionID || pending;
-    if (!active) { return; }
+    if (!active && !self.copilotCameraSession.attention) { return; }
+    [self endCopilotRoomAttention:@"The spoken conversation ended."];
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
+    self.copilotAttentionInvitationForInteraction = nil;
     self.copilotSpokenTurn = nil;
     if (self.copilotReviewToken) {
         [self finishCopilotReview:self.copilotReviewToken status:@"cancelled" detail:@"Voice conversation closed. No approval was granted."];
@@ -3279,6 +3573,22 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     if (acknowledge && self.speechBox.isSpeaking) { [self.speechBox stopIt:nil]; }
     [self publishCopilotVoiceStatus:@"Conversation closed. Say Hey Rob to begin again."];
     if (acknowledge) { [self.speechBox sayCopilotReadback:@"Conversation closed." completion:nil]; }
+}
+
+- (void)localMicrophoneInputWasInterrupted
+{
+    // A repaired input route gets a fresh recognition generation. A previous challenge cannot cross it.
+    if (self.copilotReviewToken) {
+        [self finishCopilotReview:self.copilotReviewToken status:@"cancelled"
+                           detail:@"Microphone input was interrupted. Ask again for a fresh voice review."];
+    }
+    NSString *reason = @"Local microphone input lost during supervised motion";
+    if ([self.localArmRoutineCallID hasPrefix:@"astra:"]) {
+        [self performOperatorPriorityStopWithReason:reason];
+    } else if (self.copilotCameraSession || [ROBTorsoControlCenter shared].hasReviewedTurn ||
+               self.autonomyCoordinator.hasSpokenRoam) {
+        [self applyPrioritySoftwareStopWithReason:reason];
+    }
 }
 
 - (void)didRecognizeLocalConversationEnd
@@ -3293,27 +3603,32 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     if (!text.length || self.runtimeIsShuttingDown) { return; }
     if (ROBLocalConversationEndPhrase(text)) { [self didRecognizeLocalConversationEnd]; return; }
     if (ROBLocalSpeechContainsPriorityStop(text)) { [self didRecognizeLocalPriorityStop:text]; return; }
-    if (self.stageShowCoordinator.isRunning) { [self inputText:text]; return; }
     NSUInteger prefix = ROBLocalWakePrefixLength(text);
     BOOL addressed = prefix != NSNotFound;
     if (!addressed && NSProcessInfo.processInfo.systemUptime >= self.copilotVoiceAttentionUntil) {
+        if (self.stageShowCoordinator.isRunning) { [self inputText:text]; return; }
         if ([[ROBFaceRecognitionService shared] noteConversationTranscript:text]) { [self appendConversationText:text fromUser:YES]; }
         return;
     }
     if (self.copilotReviewToken || [ROBCopilotMotionReview isReviewPhrase:text]) { return; }
+    NSString *command = addressed ? [text substringFromIndex:prefix] : text;
     if (self.copilotSpokenTurn) {
         [self.speechBox sayCopilotReadback:@"Astra is still working. Say ROB cancel to end its turn, then give your next request." completion:nil];
         return;
     }
-    NSString *command = addressed ? [text substringFromIndex:prefix] : text;
+    BOOL opening = self.copilotVoiceInteractionID == nil;
+    BOOL invited = self.copilotAttentionInvitationForInteraction &&
+        [self.copilotAttentionInvitationForInteraction isEqual:self.copilotVoiceInteractionID];
+    self.copilotAttentionInvitationForInteraction = nil;
     NSUUID *interaction = NSUUID.UUID;
     self.copilotVoiceInteractionID = interaction;
     // A turn, its approval, and its spoken reply can take longer than the idle window.
     self.copilotVoiceAttentionUntil = DBL_MAX;
     if (!command.length) {
-        [self readCopilotConversationReply:@"Listening." interaction:interaction];
+        [self readCopilotConversationReply:@"Listening." interaction:interaction offerAttention:opening];
         return;
     }
+    self.copilotMayOfferAttentionAfterReply = opening ? interaction : nil;
     self.conversationHasStartedThisSession = YES;
     [self appendConversationText:text fromUser:YES];
     NSString *desktopDraft = [ROBCopilotMotionReview desktopDraftFor:[@"Rob " stringByAppendingString:command]];
@@ -3334,12 +3649,17 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     BOOL includeCamera = ([normalized isEqual:@"share front camera"] || [normalized hasPrefix:@"share front camera "] ||
         [normalized isEqual:@"attach front camera"] || [normalized hasPrefix:@"attach front camera "]);
     self.copilotSpokenTurn = interaction;
-    [self.robAI sendCopilotText:text includeFrontCamera:includeCamera completion:^(NSString *result) {
+    NSMutableDictionary *voiceContext = [@{@"room_attention":[ROBCopilotRoomAttention sceneStatus],
+        @"attention_invitation":@(invited)} mutableCopy];
+    if (invited) voiceContext[@"invitation_text"] = self.copilotRoomAttentionInvitation;
+    [self.robAI sendCopilotText:text includeFrontCamera:includeCamera voiceContext:voiceContext.copy completion:^(NSString *result) {
         if (![interaction isEqual:self.copilotSpokenTurn] || ![interaction isEqual:self.copilotVoiceInteractionID]) { return; }
         self.copilotSpokenTurn = nil;
         [self appendConversationText:result fromUser:NO];
         [self publishCopilotVoiceStatus:result];
-        [self readCopilotConversationReply:result interaction:interaction];
+        BOOL offer = [self.copilotMayOfferAttentionAfterReply isEqual:interaction];
+        self.copilotMayOfferAttentionAfterReply = nil;
+        [self readCopilotConversationReply:result interaction:interaction offerAttention:offer];
     }];
 }
 
@@ -3494,10 +3814,21 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     // recognition. Typed/controller text and serial/model transcripts use the
     // ordinary inputText path and cannot authorize a pending operation.
     if (self.speechBox.isSpeaking || self.stageShowCoordinator.isRunning) { return NO; }
+    if (self.copilotSpokenTurn && self.copilotAttentionReviewToken &&
+        [self.copilotAttentionReviewToken isEqual:self.copilotReviewToken] &&
+        ![ROBCopilotMotionReview isReviewPhrase:transcript]) {
+        self.copilotSpokenTurn = nil;
+        [self.robAI cancelCopilot];
+        if (self.copilotReviewToken) {
+            [self finishCopilotReview:self.copilotReviewToken status:@"cancelled" detail:@"A new spoken task superseded room attention."];
+        }
+        return NO; // Deliver the new words once through the ordinary spoken-turn path.
+    }
     if (self.copilotReviewToken || [ROBCopilotMotionReview isReviewPhrase:transcript]) {
         NSString *decision = [self.copilotMotionReview decisionFor:transcript];
         if (self.copilotVoiceDecision && ![decision isEqual:@"unopened"]) { self.copilotVoiceDecision(decision); }
         else if ([ROBCopilotMotionReview isCancelPhrase:transcript]) {
+            [self endCopilotRoomAttention:@"The operator cancelled room attention."];
             self.copilotSpokenTurn = nil;
             [self.robAI cancelCopilot];
             [self publishCopilotVoiceStatus:@"Astra turn cancelled."];
@@ -3574,6 +3905,8 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     [self configureMainWorkspace];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(copilotToolCancelled:)
         name:@"ROBAstraCopilotTurnCancelled" object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(copilotAttentionTransportEnded:)
+        name:@"ROBAstraCopilotAttentionEnded" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(showAstraCopilot:)
         name:@"ROBAstraCopilotShowRequested" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(copilotStopRequested:)
@@ -3968,8 +4301,10 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         return;
     }
     self.runtimeIsShuttingDown = YES;
+    [self endCopilotRoomAttention:@"Cerebro is shutting down."];
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
+    self.copilotAttentionInvitationForInteraction = nil;
     self.copilotSpokenTurn = nil;
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [self.robAI cancelCopilot];
@@ -4017,7 +4352,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 {
     ROBSerialBox *serial = self.serialBox;
     BOOL known = serial.neckCommandStateKnown;
-    BOOL idle = !self.copilotCameraSession && !self.followPersonCoordinator.active && !self.autonomyCoordinator.active
+    BOOL idle = !self.copilotCameraSession && ![ROBTorsoControlCenter shared].hasReviewedTurn && !self.followPersonCoordinator.active && !self.autonomyCoordinator.active
         && ![ROBArmRoutineCoordinator shared].ownsPhysicalMotion
         && ![ROBRecycleMissionCoordinator shared].active && ![ROBAnimationPlayback shared].isRunning
         && !self.stageShowCoordinator.isRunning && self.pendingRobotActionRequests.count == 0;
@@ -4085,9 +4420,11 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 
 - (void)applyPrioritySoftwareStopWithReason:(NSString *)reason
 {
+    [[ROBTorsoControlCenter shared] cancelReviewedTurn];
     [self finishCopilotCamera:@"cancelled" detail:reason];
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
+    self.copilotAttentionInvitationForInteraction = nil;
     self.copilotSpokenTurn = nil;
     [self.robAI cancelCopilot];
     [[ROBAnimationPlayback shared] stopWithReason:reason];
