@@ -67,6 +67,7 @@ static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopme
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification
 {
+    [ROBCameraPower noteMacAwake];
     NSMenuItem *copilotItem = [[NSMenuItem alloc] initWithTitle:@"ChatGPT Copilot"
         action:@selector(showAstraCopilot:) keyEquivalent:@""];
     copilotItem.target = self;
@@ -450,6 +451,7 @@ static NSString * const ROBDevelopmentModeDidChangeNotification = @"ROBDevelopme
 
 - (void)workspaceDidWake:(NSNotification *)notification
 {
+    [ROBCameraPower noteMacAwake];
     NSLog(@"Cerebro is recovering hardware and service health after system wake");
 
     ROBSystemDependencyManager *dependencyManager = [ROBSystemDependencyManager sharedManager];

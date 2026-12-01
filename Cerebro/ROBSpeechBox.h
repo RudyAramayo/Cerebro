@@ -39,6 +39,7 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 @optional
 - (void)localMicrophoneInputWasInterrupted;
 - (void)didRecognizeLocalConversationEnd;
+- (BOOL)consumeFreshPowerWakeFromSpeechBox:(ROBSpeechBox *)source;
 - (void)speechBox:(ROBSpeechBox *)source didRecognizeLocalPowerCommand:(NSString *)command;
 - (void)didRecognizeLocalPriorityStop:(NSString *)transcript;
 /// Exactly one clean final transcript, captured by the on-device recognizer.
@@ -77,6 +78,8 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 - (void) sayItIfNotQueued:(NSString *)stringToSpeak;
 - (void)sayIt:(NSString *)stringToSpeak completion:(void (^ _Nullable)(BOOL finished))completion;
 /// Main-thread, local speech only. Never routes text to Gemini or authorization.
+/// True only during delivery of a clean, addressed, wake-only microphone final.
+@property (nonatomic, readonly) BOOL deliveringLocalPowerWake;
 /// Available exactly once while delivering a clean final microphone power directive to its delegate.
 - (BOOL)consumeLocalPowerCommand:(NSString *)command;
 - (BOOL)sayAssistantStatus:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;

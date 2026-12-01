@@ -7,6 +7,11 @@
 - (void)speechBox:(id)box didRecognizeLocalPowerCommand:(NSString *)command;
 - (void)didRecognizeLocalMicrophoneText:(NSString *)transcript;
 - (BOOL)consumeLocalPowerCommand:(NSString *)command;
+- (BOOL)awaitingWakeFollowUp;
+- (void)copilotWorkspaceWillSleep:(id)notification;
+- (void)localMicrophoneInputWasInterrupted;
+- (void)reviewCopilotAction:(NSString *)action cue:(NSString *)cue perform:(void (^)(void))perform reply:(void (^)(NSDictionary *))reply;
+- (void)processLocalRecognitionTranscript:(NSString *)text isFinal:(BOOL)final generation:(NSUInteger)generation;
 - (void)recordBasePowerDemand:(NSString *)packet bytesWritten:(ssize_t)written expected:(NSUInteger)expected;
 - (BOOL)baseOutputMayBeMoving;
 @end
@@ -14,7 +19,7 @@
 @interface PowerSpeech : NSObject
 @property(copy) NSString *pendingLocalPowerCommand, *said;
 @property(copy) void (^finished)(BOOL);
-@property BOOL delay;
+@property BOOL delay, deliveringLocalPowerWake;
 @end
 @implementation PowerSpeech
 - (BOOL)isLocalCopilotVoiceReady { return YES; }
@@ -78,6 +83,88 @@ static void announceSleep(void) {
     sayBeforeSleep(@"Fixture sleep announcement.", ^{
         slept++; finalPowerResult(@"");
     });
+}
+
+@interface WakeTestRequest : NSObject
+- (void)endAudio;
+@end
+@implementation WakeTestRequest
+- (void)endAudio {}
+@end
+
+static void testSplitWake(id controller, PowerAI *ai)
+{
+    Class speechClass = named(@"ROBSpeechBox");
+    // Run the two production objects from the ASR callback forward. Allocation skips
+    // device discovery. Synthesized output, Speech requests and power have no I/O.
+    id speech = [speechClass alloc];
+    [speech setValue:controller forKey:@"delegate"];
+    [speech setValue:[WakeTestRequest new] forKey:@"speechRequest"];
+    [controller setValue:speech forKey:@"speechBox"];
+    __block BOOL delay = NO;
+    __block void (^readBack)(BOOL);
+    replace(class_getInstanceMethod(speechClass, NSSelectorFromString(@"isLocalCopilotVoiceReady")), ^BOOL(id receiver) { return YES; });
+    replace(class_getInstanceMethod(speechClass, NSSelectorFromString(@"sayCopilotReadback:completion:")),
+        ^BOOL(id receiver, NSString *message, void (^done)(BOOL)) {
+            readBack = done; if (done && !delay) done(YES); return YES;
+        });
+    replace(class_getInstanceMethod(named(@"ROBMainViewController"), NSSelectorFromString(@"acceptLocalMicrophoneAuthorization:")),
+            ^BOOL(id receiver, NSString *text) { return NO; });
+    replace(class_getInstanceMethod(named(@"ROBMainViewController"), NSSelectorFromString(@"shouldFinalizeLocalMicrophoneAuthorization:")),
+            ^BOOL(id receiver, NSString *text) { return NO; });
+    NSUInteger anchor = requests;
+    __block NSUInteger generation = 500;
+    void (^final)(NSString *) = ^(NSString *text) {
+        [speech setValue:@(++generation) forKey:@"recognitionGeneration"];
+        [speech processLocalRecognitionTranscript:text isFinal:YES generation:generation];
+    };
+    requested=nil; sayBeforeSleep=nil; finalPowerResult=nil;
+    [controller didRecognizeLocalMicrophoneText:@"Hey Rob"]; // ordinary text callback bypasses the real microphone
+    check(![controller awaitingWakeFollowUp], @"injected or replayed wake cannot authorize split sleep");
+    final(@"Go to sleep"); check(requests==anchor, @"unaddressed conversation close stays local");
+    delay=YES; final(@"Hey, Rob!"); check(![controller awaitingWakeFollowUp], @"no authority before Listening finishes");
+    void (^staleWakeReply)(BOOL) = readBack;
+    final(@"end conversation"); staleWakeReply(YES); delay=NO;
+    check(![controller awaitingWakeFollowUp], @"late acknowledgement cannot reopen a privacy-closed wake");
+    final(@"Hey Rob");
+    check([controller awaitingWakeFollowUp] && [controller awaitingWakeFollowUp], @"status is non-consuming while first final is pending");
+    double remaining = [[controller valueForKey:@"copilotPowerWakeUntil"] doubleValue] - NSProcessInfo.processInfo.systemUptime;
+    check(remaining > 9 && remaining <= 10, @"brief wake interval begins after readback");
+    [speech processLocalRecognitionTranscript:@"goto sleep" isFinal:YES generation:generation-1];
+    check([controller awaitingWakeFollowUp] && requests==anchor, @"an older ASR callback cannot consume the fresh address");
+    [speech setValue:@(++generation) forKey:@"recognitionGeneration"];
+    [speech processLocalRecognitionTranscript:@"go to sleep" isFinal:NO generation:generation];
+    check(requests==anchor && [controller awaitingWakeFollowUp], @"a partial sleep hypothesis grants no power");
+    [speech processLocalRecognitionTranscript:@"Goto sleep." isFinal:YES generation:generation];
+    [speech processLocalRecognitionTranscript:@"Goto sleep." isFinal:YES generation:generation];
+    check(requests==++anchor && [requested isEqual:@"sleep"] && ![controller awaitingWakeFollowUp],
+          @"first clean bare goto sleep uses the actual microphone address exactly once");
+    requested=nil; finalPowerResult=nil;
+    final(@"Hey Rob"); final(@"Tell me the time"); final(@"go to sleep");
+    check(requests==anchor && ![controller awaitingWakeFollowUp], @"ordinary intervening words consume the address");
+    final(@"Hey Rob"); final(@"Go to sleep?"); final(@"go to sleep");
+    check(requests==anchor, @"a question cannot invoke power or leave an address for later");
+    final(@"Hey Rob"); final(@"‘go to sleep’"); final(@"go to sleep");
+    check(requests==anchor, @"quoted follow-up has no power");
+    final(@"Hey Rob"); final(@"cameras on");
+    check(requests==anchor && ![controller awaitingWakeFollowUp], @"camera restore still requires its full own address");
+    final(@"Hey Rob"); [controller setValue:@(NSProcessInfo.processInfo.systemUptime-1) forKey:@"copilotPowerWakeUntil"];
+    final(@"go to sleep"); check(requests==anchor, @"expired wake cannot request sleep");
+    final(@"Hey Rob"); [controller copilotWorkspaceWillSleep:nil];
+    check(![controller awaitingWakeFollowUp] && ![controller valueForKey:@"copilotPowerWakeInteraction"], @"system sleep discards the slot before wake");
+    final(@"go to sleep"); check(requests==anchor, @"post-system-wake sleep requires a new address");
+    final(@"Hey Rob"); [controller setValue:NSUUID.UUID forKey:@"copilotReviewToken"];
+    [controller reviewCopilotAction:@"fixture" cue:@"fixture" perform:^{ abort(); } reply:^(NSDictionary *unused) {}];
+    [controller setValue:nil forKey:@"copilotReviewToken"]; final(@"go to sleep");
+    check(requests==anchor, @"a motion review revokes the previous address even after that review ends");
+    final(@"Hey Rob"); [controller localMicrophoneInputWasInterrupted];
+    final(@"go to sleep"); check(requests==anchor, @"microphone route recovery cannot resume an old wake");
+    final(@"Hey Rob"); [speech setValue:@YES forKey:@"recognitionContainsSpeechOutput"];
+    final(@"go to sleep"); [speech setValue:@NO forKey:@"recognitionContainsSpeechOutput"];
+    check(requests==anchor, @"recognition containing speaker output cannot initiate sleep");
+    final(@"Rob, goto sleep"); check(requests==++anchor && [requested isEqual:@"sleep"], @"joined addressed spelling in one turn");
+    requested=nil; finalPowerResult=nil;
+    final(@"Hey, Rob. Go to sleep!"); check(requests==++anchor && [requested isEqual:@"sleep"], @"punctuated one-breath wake stays together");
 }
 
 int main(int argc, char **argv) { @autoreleasepool {
@@ -154,6 +241,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     owner.standingCanCampaignMayHoldPayload = NO;
     localPower(controller,speech,@"sleep"); announceSleep(); beforeCancel=sleepCancellations; speech.finished(NO);
     check(slept==1 && sleepCancellations==beforeCancel+1, @"interrupted announcement cannot dispatch sleep");
-    puts("PASS built local power routing: source and replay rejection, no model routing, closed grants, bounded microphone continuity, sleep sequencing and vetoes, manual tread/cruise/flipper/LACT command receipts. No system power, hardware or microphone I/O.");
+    testSplitWake(controller, ai);
+    puts("PASS built local power routing: one-breath goto, fresh split wake, expiry, intervening turns, privacy and microphone/suspend invalidation, source and replay rejection, no model routing, closed grants, bounded microphone continuity, sleep sequencing and vetoes, manual tread/cruise/flipper/LACT command receipts. No system power, hardware or microphone I/O.");
     fflush(stdout); _Exit(0);
 } }

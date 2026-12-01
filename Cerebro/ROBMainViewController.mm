@@ -413,6 +413,8 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 @property (nonatomic, copy) void (^copilotReviewReply)(NSDictionary *);
 @property (nonatomic, strong) NSUUID *copilotSpokenTurn;
 @property (nonatomic, strong) NSUUID *localSleepAnnouncement;
+@property (nonatomic, strong) NSUUID *copilotPowerWakeInteraction;
+@property (nonatomic) NSTimeInterval copilotPowerWakeUntil;
 @property (nonatomic, assign) NSTimeInterval copilotVoiceAttentionUntil;
 @property (nonatomic, strong) NSUUID *copilotVoiceInteractionID;
 @property (nonatomic, strong) NSUUID *copilotReviewToken;
@@ -1558,6 +1560,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     state[@"room_attention"] = self.copilotRoomAttentionStatus;
     state[@"camera_power_standby"] = @(ROBCameraPower.isStandby);
     state[@"camera_power_status"] = ROBCameraPower.statusText;
+    state[@"last_camera_power_operation"] = ROBCameraPower.lastOperation;
     state[@"front_image_ready"] = @([CameraViewController copilotFrontImageReady]);
     state[@"single_fresh_person"] = @([self hasFreshCopilotCameraPerson]);
     return state;
@@ -2140,6 +2143,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 - (void)reviewCopilotAction:(NSString *)action cue:(NSString *)cue perform:(void (^)(void))perform
                       reply:(void (^)(NSDictionary *))reply
 {
+    [self clearLocalPowerWake];
     self.copilotMayStartAttentionAfterReply = nil;
     if (self.copilotReviewToken || !self.speechBox.isLocalCopilotVoiceReady || !ROBCopilotFilmingNotice.configured) {
         NSString *why = !ROBCopilotFilmingNotice.configured
@@ -2234,6 +2238,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     [ROBCameraPower cancelPendingSleep];
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
+    [self clearLocalPowerWake];
     self.copilotMayStartAttentionAfterReply = nil;
     self.copilotSpokenTurn = nil;
     [self finishCopilotCamera:@"cancelled" detail:@"The Mac is going to sleep."];
@@ -3617,6 +3622,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         self.runtimeIsShuttingDown) return;
     BOOL queued = [self.speechBox sayCopilotReadback:reply completion:^(BOOL finished) {
         if (![interaction isEqual:self.copilotVoiceInteractionID]) return;
+        if (finished && [interaction isEqual:self.copilotPowerWakeInteraction])
+            self.copilotPowerWakeUntil = NSProcessInfo.processInfo.systemUptime + 10;
         [self armCopilotConversationIdleTimer:interaction];
         if (finished) [self beginAutomaticCameraAttentionForInteraction:interaction];
     }];
@@ -3630,6 +3637,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     if (!active && !self.copilotCameraSession) { return; }
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
+    [self clearLocalPowerWake];
     self.copilotMayStartAttentionAfterReply = nil;
     self.copilotSpokenTurn = nil;
     [self finishCopilotCamera:@"cancelled" detail:@"The spoken conversation ended."];
@@ -3683,6 +3691,29 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     if (!message.length || self.runtimeIsShuttingDown) return;
     [self publishCopilotVoiceStatus:message];
     [self.speechBox sayCopilotReadback:message completion:nil];
+}
+
+- (void)clearLocalPowerWake
+{
+    self.copilotPowerWakeInteraction = nil;
+    self.copilotPowerWakeUntil = 0;
+}
+
+- (BOOL)awaitingWakeFollowUp
+{
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    return self.copilotPowerWakeInteraction && [self.copilotPowerWakeInteraction isEqual:self.copilotVoiceInteractionID] &&
+        !self.runtimeIsShuttingDown && !self.copilotReviewToken && !self.copilotSpokenTurn &&
+        now < self.copilotVoiceAttentionUntil && now < self.copilotPowerWakeUntil;
+}
+
+- (BOOL)consumeFreshPowerWakeFromSpeechBox:(ROBSpeechBox *)source
+{
+    if (!source || source != self.speechBox) return NO;
+    BOOL available = self.awaitingWakeFollowUp;
+    // Only the first clean final after the acknowledged microphone wake can use its address.
+    [self clearLocalPowerWake];
+    return available;
 }
 
 - (void)speechBox:(ROBSpeechBox *)source didRecognizeLocalPowerCommand:(NSString *)command
@@ -3792,6 +3823,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         // A wake alone opens the microphone. A first substantive turn can start
         // camera attention without delaying or speaking over that first command.
         self.copilotMayStartAttentionAfterReply = nil;
+        self.copilotPowerWakeInteraction = self.speechBox.deliveringLocalPowerWake ? interaction : nil;
+        self.copilotPowerWakeUntil = 0;
         [self readCopilotConversationReply:@"Listening." interaction:interaction];
         return;
     }
@@ -4465,6 +4498,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     self.runtimeIsShuttingDown = YES;
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
+    [self clearLocalPowerWake];
     self.copilotMayStartAttentionAfterReply = nil;
     self.copilotSpokenTurn = nil;
     [self finishCopilotCamera:@"cancelled" detail:@"Cerebro is shutting down."];
@@ -4525,8 +4559,10 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         @"appVersion": [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
         @"build": [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"",
         @"copilotMicrophoneReady": @(self.speechBox.isLocalCopilotVoiceReady),
+        @"awaitingWakeFollowUp": @(self.awaitingWakeFollowUp),
         @"cameraPowerStandby": @(ROBCameraPower.isStandby),
         @"cameraPowerStatus": ROBCameraPower.statusText,
+        @"lastCameraPowerOperation": ROBCameraPower.lastOperation,
         @"copilotVoiceInput": self.speechBox.copilotVoiceInputDiagnostics ?: @{},
         @"copilotFilmingGroupConfigured": @(ROBCopilotFilmingNotice.configured),
         @"copilotVoiceReviewPending": @(self.copilotReviewToken != nil),
@@ -4588,6 +4624,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     [[ROBTorsoControlCenter shared] cancelReviewedTurn];
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
+    [self clearLocalPowerWake];
     self.copilotMayStartAttentionAfterReply = nil;
     self.copilotSpokenTurn = nil;
     [self finishCopilotCamera:@"cancelled" detail:reason];

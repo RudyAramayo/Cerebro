@@ -21,7 +21,7 @@ def declaration(source, marker):
 
 
 matcher = "\n".join(declaration(speech, token) for token in (
-    "NSUInteger ROBLocalWakePrefixLength(", "NSString *ROBLocalPowerCommand(", "BOOL ROBLocalConversationEndPhrase(", "BOOL ROBLocalSpeechContainsPriorityStop("))
+    "NSUInteger ROBLocalWakePrefixLength(", "static NSString *ROBLocalPowerPhrase(", "NSString *ROBLocalPowerCommand(", "static BOOL ROBLocalSleepContinuation(", "BOOL ROBLocalConversationEndPhrase(", "BOOL ROBLocalSpeechContainsPriorityStop("))
 speech_methods = "\n".join(declaration(speech, marker) for marker in [
     "- (BOOL)consumeLocalPowerCommand:(NSString *)command\n{",
     "- (BOOL)consumeLocalPriorityStop:(NSString *)transcription generation:(NSUInteger)generation\n{",
@@ -55,6 +55,7 @@ __MATCHER__
 - (void)inputText:(NSString *)text;
 @optional
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
+- (BOOL)consumeFreshPowerWakeFromSpeechBox:(ROBSpeechBox *)source;
 - (void)speechBox:(ROBSpeechBox *)source didRecognizeLocalPowerCommand:(NSString *)command;
 - (void)didRecognizeLocalConversationEnd;
 - (void)didRecognizeLocalPriorityStop:(NSString *)text;
@@ -73,6 +74,7 @@ __MATCHER__
 @end
 @interface ROBSpeechBox:NSObject
 @property NSString *pendingLocalPowerCommand;
+@property BOOL deliveringLocalPowerWake;
 - (BOOL)consumeLocalPowerCommand:(NSString *)command;
 - (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^)(BOOL))done;
 @property id<ROBSpeechDelegate> delegate;
@@ -259,6 +261,7 @@ __SPEECH_METHODS__
 - (void)installStopObserver;
 @end
 @implementation Main
+- (void)clearLocalPowerWake {}
 - (void)speechBox:(ROBSpeechBox *)source didRecognizeLocalPowerCommand:(NSString *)command {
     if (source != self.speechBox || ![source consumeLocalPowerCommand:command]) return;
     self.powerRequests++; self.lastPower=command;
@@ -316,11 +319,11 @@ int main(void){@autoreleasepool{
  for (NSString *bad in @[@"Rob, cameras off?", @"Rob, please go to sleep", @"Rob, turn the cameras off",
      @"‘Rob, cameras off’", @"Rob ‘go to sleep’", @"Say Rob cameras on", @"Rob cameras on and then come here",
      @"cameras off", @"go to sleep", @"Robby cameras off", @"Robot, go to sleep", @"Rob go to sleep now",
-     @"I heard Rob go to sleep", @"Rob, don't go to sleep", @"Rob Rob cameras off"]) {
+     @"I heard Rob go to sleep", @"Rob, don't go to sleep", @"Rob Rob cameras off", @"Hey Rob goto sleep?", @"Rob go to sleep,",@"Hey Rob, do not goto sleep"]) {
      CHECK(!ROBLocalPowerCommand(bad),@"Quotation, question, variant, narration or unaddressed text acquired power");
  }
  for (NSArray *parts in @[@[@"Rob, cameras off.",@"cameras_off"],@[@"HEY ROB CAMERAS ON!",@"cameras_on"],@[@"Rob, go to sleep",@"sleep"],
-       @[@"Hey Rob, go to sleep!",@"sleep"]]) {
+       @[@"Hey Rob, go to sleep!",@"sleep"], @[@"Hey Rob goto sleep",@"sleep"], @[@"Hey, Rob. Go to sleep.",@"sleep"], @[@"Rob! Goto sleep!",@"sleep"]]) {
      NSUInteger n=owner.powerRequests; NSUInteger g=++box.recognitionGeneration;
      box.speechRequest=[Request new]; owner.copilotVoiceAttentionUntil=DBL_MAX;
      [box processLocalRecognitionTranscript:parts[0] isFinal:NO generation:g];
@@ -335,13 +338,13 @@ int main(void){@autoreleasepool{
  }
  box.speechRequest=[Request new];box.recognitionGeneration=92;owner.copilotVoiceAttentionUntil=DBL_MAX;
  [box processLocalRecognitionTranscript:@"No go to sleep" isFinal:YES generation:92];
- CHECK(owner.conversationEnds==2 && !owner.copilotVoiceAttentionUntil && owner.powerRequests==4,@"Name-free sleep remains dialogue only");
+ CHECK(owner.conversationEnds==2 && !owner.copilotVoiceAttentionUntil && owner.powerRequests==7,@"Name-free sleep remains dialogue only");
  box.speechRequest=[Request new];box.recognitionGeneration=93;owner.copilotVoiceAttentionUntil=DBL_MAX;
  box.isSpeaking=YES;box.copilotSpeechStopOnly=YES;box.assistantStatusInputSuppressed=YES;box.recognitionContainsSpeechOutput=YES;
  [box processLocalRecognitionTranscript:@"Rob go to sleep" isFinal:YES generation:93];
  box.nativeCameraFilmingCue=YES;
  [box processLocalRecognitionTranscript:@"Rob cameras on" isFinal:YES generation:93];
- CHECK(owner.powerRequests==4 && owner.conversationEnds==2,@"Robot TTS or native cue echo entered a power lane");
+ CHECK(owner.powerRequests==7 && owner.conversationEnds==2,@"Robot TTS or native cue echo entered a power lane");
  [box processLocalRecognitionTranscript:@"Go to sleep" isFinal:YES generation:93];
  CHECK(owner.conversationEnds==3 && !owner.copilotVoiceAttentionUntil && !owner.approvals && !owner.ordinaryInputs,@"Privacy-only close during camera cue did not remain local");
  box.isSpeaking=NO;box.copilotSpeechStopOnly=NO;box.assistantStatusInputSuppressed=NO;box.recognitionContainsSpeechOutput=NO;box.nativeCameraFilmingCue=NO;

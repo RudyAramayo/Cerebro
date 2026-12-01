@@ -39,7 +39,7 @@ source = source[finish_start:]
 methods += "\n" + method("- (void)finishSpeechEventForSynthesizer:")
 source = saved
 matcher = "\n".join(method(token) for token in (
-    "NSUInteger ROBLocalWakePrefixLength(", "NSString *ROBLocalPowerCommand(", "BOOL ROBLocalConversationEndPhrase(", "BOOL ROBLocalSpeechContainsPriorityStop("))
+    "NSUInteger ROBLocalWakePrefixLength(", "static NSString *ROBLocalPowerPhrase(", "NSString *ROBLocalPowerCommand(", "static BOOL ROBLocalSleepContinuation(", "BOOL ROBLocalConversationEndPhrase(", "BOOL ROBLocalSpeechContainsPriorityStop("))
 
 fixture = r'''
 #import <Foundation/Foundation.h>
@@ -71,6 +71,7 @@ enum {AVSpeechBoundaryImmediate=0};
 @property BOOL acceptsAuthorization;
 - (void)inputText:(NSString *)text;
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
+- (BOOL)consumeFreshPowerWakeFromSpeechBox:(id)source;
 - (void)speechBox:(id)box didRecognizeLocalPowerCommand:(NSString *)command;
 - (void)didRecognizeLocalConversationEnd;
 - (void)didRecognizeLocalPriorityStop:(NSString *)text;
@@ -85,6 +86,7 @@ enum {AVSpeechBoundaryImmediate=0};
 @implementation Sink
 - (void)inputText:(NSString *)text {self.input++;}
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text {self.input++;}
+- (BOOL)consumeFreshPowerWakeFromSpeechBox:(id)source { return NO; }
 - (void)speechBox:(id)box didRecognizeLocalPowerCommand:(NSString *)command {}
 - (void)didRecognizeLocalConversationEnd {}
 - (void)didRecognizeLocalPriorityStop:(NSString *)text {self.stop++;}
@@ -100,6 +102,7 @@ enum {AVSpeechBoundaryImmediate=0};
 @property NSString *robsPersonalVoice;
 - (void)sayIt:(NSString *)text completion:(void (^)(BOOL))done;
 @property NSString *pendingLocalPowerCommand;
+@property BOOL deliveringLocalPowerWake;
 @property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,assistantStatusInputSuppressed;
 @property BOOL copilotSpeechStopOnly,copilotSpeechFinished,fixedListeningAcknowledgement,nativeCameraFilmingCue;
 @property BOOL isLocalCopilotVoiceReady;

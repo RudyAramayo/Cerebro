@@ -5,15 +5,15 @@ import AppKit
 final class ROBCameraPower: NSObject {
     private static let standbyKey = "ROBCameraCaptureStandby"
     @objc static var isStandby: Bool { UserDefaults.standard.bool(forKey: standbyKey) }
-    @objc static var statusText: String {
-        UserDefaults.standard.string(forKey: "ROBCameraPowerStatus")
-            ?? (isStandby ? "Camera standby is on." : "Camera standby is off.")
-    }
+    private static let receiptStore = ROBCameraPowerReceiptStore(defaults: .standard)
+    @objc static var statusText: String { receiptStore.currentStatus(standby: isStandby) }
+    @objc static var lastOperation: [String: Any] { receiptStore.lastOperation }
+    @objc static func noteMacAwake() { receiptStore.noteMacAwake() }
 
     typealias Announce = (String, @escaping () -> Void) -> Void
     private static let controller = ROBCameraPowerController(
         persist: { UserDefaults.standard.set($0, forKey: standbyKey) },
-        report: { UserDefaults.standard.set($0, forKey: "ROBCameraPowerStatus") },
+        report: { receiptStore.report(id: $0, command: $1, status: $2) },
         finishRecordings: { done in
             ROBRecordingCoordinator.shared.finishForCameraStandby { saved in
                 ROBHologramExporter.shared.finishForCameraStandby { movieSaved in done(saved && movieSaved) }
@@ -50,7 +50,7 @@ final class ROBCameraPowerController {
     typealias Finish = (Bool) -> Void
     typealias Announce = (String, @escaping () -> Void) -> Void
     private let persist: (Bool) -> Void
-    private let report: (String) -> Void
+    private let report: (UUID, String, String) -> Void
     private let finishRecordings: (@escaping Finish) -> Void
     private let setCapture: (Bool, @escaping Finish) -> Void
     private let sleep: (@escaping Finish) -> Void
@@ -61,7 +61,7 @@ final class ROBCameraPowerController {
     private var afterAnnouncementCancelled: (() -> Void)?
     private var next: (() -> Void)?
 
-    init(persist: @escaping (Bool) -> Void, report: @escaping (String) -> Void,
+    init(persist: @escaping (Bool) -> Void, report: @escaping (UUID, String, String) -> Void,
          finishRecordings: @escaping (@escaping Finish) -> Void,
          setCapture: @escaping (Bool, @escaping Finish) -> Void,
          sleep: @escaping (@escaping Finish) -> Void) {
@@ -100,7 +100,7 @@ final class ROBCameraPowerController {
         sleepIntent = command == "sleep" ? id : nil
         let standby = command != "cameras_on"
         persist(standby)
-        report(standby ? "Preparing camera standby." : "Restoring camera access.")
+        report(id, command, standby ? "Preparing camera standby." : "Restoring camera access.")
 
         func finish(_ receipt: String, speak: Bool = true) {
             guard active == id else { return }
@@ -108,7 +108,7 @@ final class ROBCameraPowerController {
             active = nil
             activeCommand = nil
             sleepIntent = nil
-            report(receipt)
+            report(id, command, receipt)
             let pending = next
             next = nil
             queuedCommand = nil
@@ -139,12 +139,48 @@ final class ROBCameraPowerController {
                     guard self.sleepIntent == id, self.afterAnnouncementCancelled != nil else { return }
                     self.afterAnnouncementCancelled = nil
                     self.sleepIntent = nil
-                    self.report("Mac sleep requested with cameras off.")
+                    self.report(id, command, "Mac sleep requested with cameras off.")
                     self.sleep { ok in
                         finish(ok ? "macOS accepted sleep with cameras off." : "The cameras are off, but macOS declined the sleep request.", speak: !ok)
                     }
                 }
             }
         }
+    }
+}
+
+/// Keep the last operation as evidence while reporting the current state after launch or wake.
+final class ROBCameraPowerReceiptStore {
+    private let defaults: UserDefaults
+    private let now: () -> Date
+    private let receiptKey = "ROBCameraPowerLastOperation"
+    private let awakeKey = "ROBCameraPowerLastAwake"
+
+    init(defaults: UserDefaults, now: @escaping () -> Date = Date.init) {
+        self.defaults = defaults
+        self.now = now
+    }
+
+    var lastOperation: [String: Any] { defaults.dictionary(forKey: receiptKey) ?? [:] }
+
+    func noteMacAwake() { defaults.set(now().timeIntervalSince1970, forKey: awakeKey) }
+
+    func report(id: UUID, command: String, status: String) {
+        let updated = now().timeIntervalSince1970
+        let prior = lastOperation
+        let started = prior["id"] as? String == id.uuidString ? prior["started_at"] as? Double : nil
+        defaults.set(["id": id.uuidString, "command": command, "status": status,
+                      "started_at": started ?? updated, "updated_at": updated] as [String: Any], forKey: receiptKey)
+        defaults.set(status, forKey: "ROBCameraPowerStatus")
+    }
+
+    func currentStatus(standby: Bool) -> String {
+        let state = standby ? "Camera standby is on." : "Camera standby is off."
+        let receipt = lastOperation
+        guard let status = receipt["status"] as? String ?? defaults.string(forKey: "ROBCameraPowerStatus")
+        else { return state }
+        let wake = defaults.double(forKey: awakeKey)
+        if wake > (receipt["started_at"] as? Double ?? 0) { return "The Mac is awake. " + state }
+        return status
     }
 }

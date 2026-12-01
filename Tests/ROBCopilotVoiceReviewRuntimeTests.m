@@ -20,6 +20,7 @@
 
 @interface TestSpeech : NSObject
 @property BOOL isSpeaking;
+@property BOOL deliveringLocalPowerWake;
 @property BOOL assistantStatusInputSuppressed;
 @property BOOL isLocalCopilotVoiceReady;
 @property(copy) NSString *utterance;
