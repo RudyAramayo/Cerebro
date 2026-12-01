@@ -33,7 +33,7 @@ def method(selector):
 
 
 selectors = [
-    "isNeckCommandStateKnown", "neckSafetyConfiguration",
+    "isNeckCommandStateKnown", "neckSafetyConfiguration", "reviewedCameraPanState", "requestReviewedCameraPanTarget:",
     "invalidateNeckCommandStateWithStatus:", "cancelPersonTrackingPostureSequence",
     "sendMaestroTarget:", "sendMaestroLowerTarget:", "traceNeckWriteForSource:",
     "maestroMotionDurationFromTarget:", "refreshSettledNeckEnvelopeAtTime:",
@@ -224,6 +224,33 @@ static void render(NeckFixture *box, int pan, int lower, int upper, BOOL manual)
 }
 
 int main(void) { @autoreleasepool {
+    // Reviewed camera motion uses only Maestro channel 0. Separate unconfirmed
+    // lower/upper counter-rotation calibration cannot move either tilt axis.
+    NeckFixture *camera = activeNeck();
+    camera.neckSafetyCalibrationConfirmed = NO;
+    camera.lastDesiredUpperNeckTarget = 6901;
+    camera.lastDesiredUpperNeckTargetIsKnown = YES;
+    NSDictionary *reviewed = camera.reviewedCameraPanState;
+    assert([reviewed[@"status"] isEqual:@"ready"]);
+    assert(![camera requestReviewedCameraPanTarget:10000 expectedState:reviewed]);
+    assert([camera requestReviewedCameraPanTarget:6266 expectedState:reviewed]);
+    assert(([neckPackets(camera) isEqual:@[@[@0, @6266]]]));
+    assert(camera.lastDesiredUpperNeckTarget == 6901);
+    assert(![camera requestReviewedCameraPanTarget:5734 expectedState:reviewed]);
+    settle(camera);
+    assert(![camera requestReviewedCameraPanTarget:5734 expectedState:reviewed]);
+    assert([camera requestReviewedCameraPanTarget:5734 expectedState:camera.reviewedCameraPanState]);
+    assert(([neckPackets(camera) isEqual:@[@[@0, @6266], @[@0, @5734]]]));
+    settle(camera);
+    camera.maestroConnectionValid = NO;
+    assert([camera.reviewedCameraPanState[@"status"] isEqual:@"blocked"]);
+    camera.maestroConnectionValid = YES;
+    camera.gestureNeckAuthorityUntil = fixtureNow + 1;
+    assert([camera.reviewedCameraPanState[@"status"] isEqual:@"blocked"]);
+    camera.gestureNeckAuthorityUntil = 0;
+    camera.panEnvelopeLowerTargetIsKnown = NO;
+    assert([camera.reviewedCameraPanState[@"status"] isEqual:@"blocked"]);
+    puts("Reviewed camera pan: actual safety gateway emitted pan alone, held both tilts, rejected stale reviews, busy/disconnected head and unknown envelope");
     // Exercise the actual automatic-connect gate with a byte recorder. An
     // explicit neck service setting emits no pulses and retains the operator
     // takeover guard; a stale periodic UI render cannot activate the neck.

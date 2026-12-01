@@ -20,7 +20,8 @@ def declaration(source, marker):
     return source[start:cursor]
 
 
-matcher = declaration(speech, "BOOL ROBLocalSpeechContainsPriorityStop(")
+matcher = "\n".join(declaration(speech, token) for token in (
+    "NSUInteger ROBLocalWakePrefixLength(", "BOOL ROBLocalConversationEndPhrase(", "BOOL ROBLocalSpeechContainsPriorityStop("))
 speech_methods = "\n".join(declaration(speech, marker) for marker in [
     "- (BOOL)consumeLocalPriorityStop:(NSString *)transcription generation:(NSUInteger)generation\n{",
     "- (void)processLocalRecognitionTranscript:(NSString *)transcription isFinal:(BOOL)isFinal generation:(NSUInteger)generation\n{",
@@ -50,6 +51,7 @@ __MATCHER__
 - (void)inputText:(NSString *)text;
 @optional
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
+- (void)didRecognizeLocalConversationEnd;
 - (void)didRecognizeLocalPriorityStop:(NSString *)text;
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text;
 - (BOOL)shouldFinalizeLocalMicrophoneAuthorization:(NSString *)text;
@@ -217,7 +219,8 @@ __SPEECH_METHODS__
 @end
 @interface Main:NSObject<ROBSpeechDelegate>
 @property NSTimeInterval copilotVoiceAttentionUntil;
-@property NSUUID *copilotSpokenTurn,*copilotReviewToken;
+@property NSUUID *copilotSpokenTurn,*copilotReviewToken,*copilotVoiceInteractionID;
+@property NSUInteger conversationEnds,cameraCancellations;
 @property ROBCopilotMotionReview *copilotMotionReview;
 @property(copy) void (^copilotVoiceDecision)(NSString *);
 @property AI *robAI;
@@ -239,7 +242,10 @@ __CONTROLLER_STOP_METHOD__
 - (void)installStopObserver{__OBSERVER_REGISTRATION__}
 __PRIORITY_METHOD__
 __INPUT_PREFIX__
+- (void)finishCopilotCamera:(NSString *)status detail:(NSString *)detail {self.cameraCancellations++;}
 - (void)publishControlAuthorityState{}
+- (void)didRecognizeLocalConversationEnd {self.conversationEnds++;self.copilotVoiceAttentionUntil=0;}
+- (void)readCopilotConversationReply:(NSString *)text interaction:(NSUUID *)interaction {}
 - (void)publishCopilotVoiceStatus:(NSString *)status {}
 __ACCEPT_METHOD__
 __FINALIZE_METHOD__
@@ -249,6 +255,10 @@ __FINALIZE_METHOD__
 int main(void){@autoreleasepool{
  NSUInteger checks=0;
  #define CHECK(c,message) do{NSCAssert((c),message);checks++;}while(0)
+ CHECK(ROBLocalWakePrefixLength(@"Hey Rob, hey Rob.") == @"Hey Rob, hey Rob.".length,@"Repeated clean wake");
+ CHECK(ROBLocalWakePrefixLength(@"Hey, Rob! What is the status?") == @"Hey, Rob! ".length,@"Punctuated direct wake");
+ CHECK(ROBLocalWakePrefixLength(@"I heard Rob earlier") == NSNotFound && ROBLocalWakePrefixLength(@"Hey Robin") == NSNotFound,@"Do not wake on a mention or a longer name");
+ CHECK(ROBLocalConversationEndPhrase(@"R.O.B., end this conversation!") && !ROBLocalConversationEndPhrase(@"Do not end conversation") && !ROBLocalConversationEndPhrase(@"Stop listening and move"),@"End conversation must be explicit and exact");
  CHECK(ROBLocalSpeechContainsPriorityStop(@"ROB, STOP!"),@"Token Stop missing");
  CHECK(ROBLocalSpeechContainsPriorityStop(@"wait"),@"Wait token missing");
  CHECK(ROBLocalSpeechContainsPriorityStop(@"don't move"),@"Contraction missing");
@@ -261,6 +271,10 @@ int main(void){@autoreleasepool{
  owner.followPersonCoordinator=[Stage new];owner.followPersonCoordinator.active=YES;owner.serialBox=[Serial new];
  ROBSpeechBox *box=[ROBSpeechBox new];box.delegate=owner;owner.speechBox=box;
  box.speechRequest=[Request new];box.recognitionGeneration=10;
+ box.recognitionGeneration=9; owner.copilotVoiceAttentionUntil=DBL_MAX;
+ [box processLocalRecognitionTranscript:@"Hey Rob, stop listening" isFinal:NO generation:9];
+ CHECK(owner.conversationEnds==1 && !owner.copilotVoiceAttentionUntil && [ROBAmberGestureExecutor shared].globalHolds==0,@"Complete privacy request should close conversation without motion or hold");
+ box.speechRequest=[Request new];box.recognitionGeneration=10;owner.copilotVoiceAttentionUntil=DBL_MAX;
  AVAudioPCMBuffer *mic=[AVAudioPCMBuffer new];
  box.isSpeaking=YES;[box processCapturedMicrophoneBuffer:mic];
  CHECK(box.speechRequest.appended==1 && owner.cloudBuffers==0,@"TTS must allow local Stop audio but mute cloud audio");
@@ -275,6 +289,7 @@ int main(void){@autoreleasepool{
  CHECK([ROBAmberGestureExecutor shared].globalHolds==1 && [ROBAmberGestureExecutor shared].cancellations==1,@"Partial Stop did not invoke native global hold/cancel dispatch");
  CHECK(owner.stageShowCoordinator.cancellations==1 && owner.serialBox.stops==1,@"Stage Stop skipped native global cancellation");
  CHECK(box.debounceSpeechInputTimer==nil && owner.approvals==0 && owner.ordinaryInputs==0,@"Stop entered approval/LLM/debounce route");
+ CHECK(!owner.copilotVoiceAttentionUntil && owner.cameraCancellations==1,@"Partial Stop must close the conversation and cancel camera work");
  CHECK(box.speechRequest.ended==1 && box.acknowledgements==1,@"Stop did not endpoint the consumed utterance");
  CHECK(!ROBLocalSpeechContainsPriorityStop(box.lastSpoken),@"Acknowledgement can trigger an endless Stop loop");
  [box processLocalRecognitionTranscript:@"Stop stop" isFinal:YES generation:10];

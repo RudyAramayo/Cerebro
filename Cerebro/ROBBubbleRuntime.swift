@@ -66,6 +66,14 @@ import CoreImage
         set { defaults.set(newValue, forKey: "ROBLaserMountAutomaticStartupEnabled") }
     }
 
+    /// Read-only interlock for independent camera-head motion.
+    var accessoryOutputsParkedForCamera: Bool {
+        relayOffEstablished && !safety.armed && !safety.spin && !safety.blower &&
+        !mountAuthorized && !mountSequenceInProgress && !laserCaptureActive &&
+        lastOutputs[calibration.spinChannel] == calibration.spinOff &&
+        lastOutputs[calibration.blowerChannel] == calibration.blowerOff
+    }
+
     @nonobjc func mountStartupStatus() -> [String: Any] {
         ["automatic_startup_enabled": automaticMountStartupEnabled,
          "startup_in_progress": mountSequenceInProgress,

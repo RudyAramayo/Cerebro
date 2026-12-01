@@ -732,6 +732,13 @@ struct ROBCameraServiceStatusSnapshot: Sendable {
 }
 
 final class CameraViewController: NSViewController {
+    /// Metadata only. Reading status does not capture, encode or share an image.
+    @objc static var copilotFrontImageReady: Bool {
+        guard let front = ROBLocalObservationStore.shared.statistics()["front"] as? [String: Any],
+              let age = front["age_ms"] as? Double else { return false }
+        return (0...1200).contains(age)
+    }
+
     private var cameraManager: CameraManagerProtocol?
     private let faceContainerView = NSView()
     
@@ -1384,7 +1391,7 @@ extension CameraViewController: CameraManagerDelegate {
             customPoseView: poseView,
             customDepthOverlayView: depthOverlayView
         )
-        self.overlayManager?.onBodyPoseDetected = { [weak self] observations in
+        self.overlayManager?.onBodyPoseDetected = { [weak self] observations, frameUptime in
             let registry = ROBDynamicDetectorRegistry.shared
             registry.offerMainCameraBodyPoses(observations)
             let wrists = observations.flatMap { observation -> [CGPoint] in
@@ -1401,9 +1408,10 @@ extension CameraViewController: CameraManagerDelegate {
             let trackingObservations = observations.compactMap {
                 ROBPersonTrackingObservation.make(
                     from: $0,
-                    source: "main-camera-pose"
+                    source: "main-camera-pose", capturedAtUptime: frameUptime
                 )
             }
+            self?.robMainViewController?.updateCopilotCameraPerson(observations.count == 1 ? trackingObservations.first : nil)
             self?.robMainViewController?.didTrackHumanPoses(trackingObservations)
         }
         depthOverlayView.imageScaling = .scaleProportionallyUpOrDown
@@ -1793,7 +1801,8 @@ extension CameraViewController: CameraManagerDelegate {
             depthFrame: frameSet.alignedDepth,
             poseEnabled: poseEnabled || handWaveEnabled,
             depthOpacity: processingSettings.depthOverlayOpacity,
-            processingFPS: processingFPS
+            processingFPS: processingFPS,
+            sensorTimeMilliseconds: frameSet.capturedAtMilliseconds
         )
         
         if let depth = frameSet.alignedDepth {

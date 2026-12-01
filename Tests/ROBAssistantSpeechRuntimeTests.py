@@ -37,7 +37,8 @@ saved = source
 source = source[finish_start:]
 methods += "\n" + method("- (void)finishSpeechEventForSynthesizer:")
 source = saved
-matcher = method("BOOL ROBLocalSpeechContainsPriorityStop(")
+matcher = "\n".join(method(token) for token in (
+    "NSUInteger ROBLocalWakePrefixLength(", "BOOL ROBLocalConversationEndPhrase(", "BOOL ROBLocalSpeechContainsPriorityStop("))
 
 fixture = r'''
 #import <Foundation/Foundation.h>
@@ -65,6 +66,7 @@ enum {AVSpeechBoundaryImmediate=0};
 @property BOOL acceptsAuthorization;
 - (void)inputText:(NSString *)text;
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
+- (void)didRecognizeLocalConversationEnd;
 - (void)didRecognizeLocalPriorityStop:(NSString *)text;
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text;
 - (BOOL)shouldFinalizeLocalMicrophoneAuthorization:(NSString *)text;
@@ -77,6 +79,7 @@ enum {AVSpeechBoundaryImmediate=0};
 @implementation Sink
 - (void)inputText:(NSString *)text {self.input++;}
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text {self.input++;}
+- (void)didRecognizeLocalConversationEnd {}
 - (void)didRecognizeLocalPriorityStop:(NSString *)text {self.stop++;}
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)text {self.approval++;return self.acceptsAuthorization;}
 - (BOOL)shouldFinalizeLocalMicrophoneAuthorization:(NSString *)text {return NO;}
@@ -88,7 +91,7 @@ enum {AVSpeechBoundaryImmediate=0};
 @end
 @interface Box:NSObject
 @property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,assistantStatusInputSuppressed;
-@property BOOL copilotSpeechStopOnly,copilotSpeechFinished;
+@property BOOL copilotSpeechStopOnly,copilotSpeechFinished,fixedListeningAcknowledgement;
 @property BOOL isLocalCopilotVoiceReady;
 @property(copy) void(^copilotSpeechCompletion)(BOOL);
 @property BOOL assistantStatusResumeRecognition,microphoneTapInstalled,recognizerStartInProgress;

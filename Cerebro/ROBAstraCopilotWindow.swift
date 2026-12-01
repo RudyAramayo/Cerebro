@@ -90,7 +90,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         guard let content = window?.contentView else { return }
         let title = NSTextField(labelWithString: "ChatGPT Copilot")
         title.font = .systemFont(ofSize: 24, weight: .semibold)
-        let introduction = NSTextField(wrappingLabelWithString: "Say “ROB” followed by your request. Cerebro reads each proposed movement aloud. You can also type a request below.")
+        let introduction = NSTextField(wrappingLabelWithString: "Say “Hey Rob” and give your request. You can ask follow-up questions without repeating the wake phrase. Cerebro reads each proposed movement aloud.")
         introduction.textColor = .secondaryLabelColor
         let commandLabel = NSTextField(labelWithString: "Command")
         commandLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
@@ -116,7 +116,8 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         let voiceLabel = NSTextField(labelWithString: "Voice commands")
         voiceLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         voiceStatus.maximumNumberOfLines = 4
-        voiceStatus.lineBreakMode = .byTruncatingTail
+        voiceStatus.lineBreakMode = .byWordWrapping
+        voiceStatus.setContentCompressionResistancePriority(.required, for: .vertical)
         voiceStatus.setAccessibilityLabel("Voice status")
         let stack = NSStackView(views: [title, introduction, voiceLabel, voiceStatus, history, commandLabel, input, includeCamera, actions, status])
         stack.orientation = .vertical
@@ -196,7 +197,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         guard pending != nil, let tool = notification.userInfo?["tool"] as? String,
               let state = notification.userInfo?["status"] as? String else { return }
         let names = ["robot_capabilities": "Robot capabilities", "loiter_control": "Base control",
-                     "arm_control": "Arm routine", "pour_preview": "Pour preview"]
+                     "arm_control": "Arm routine", "camera_control": "Camera pan", "pour_preview": "Pour preview"]
         append("Cerebro", "\(names[tool] ?? tool) · \(state)")
     }
 

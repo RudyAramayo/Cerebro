@@ -112,10 +112,12 @@ struct CameraFrameSet {
         }
         defaults.set(true, forKey: "ROBPassiveHardwareStartup")
         let (passive, passiveHardware, clock) = mountFixture()
+        precondition(!passive.accessoryOutputsParkedForCamera, "Unknown relay state blocks camera automation")
         precondition(passive.automaticMountStartupEnabled)
         passive.maestroReconnected()
         precondition(passiveHardware.writes == [[9, 4000], [8, 4000], [7, 6000]])
         for target in [7000, 5000, 7000, 5000, 4000] {
+            precondition(!passive.accessoryOutputsParkedForCamera, "Running accessory startup blocks camera automation")
             precondition(passive.mountStartupStatus()["startup_in_progress"] as? Bool == true)
             clock.next()
             precondition(passiveHardware.writes.last == [7, target])
@@ -127,6 +129,7 @@ struct CameraFrameSet {
         clock.next()
         precondition(passive.mountStartupStatus()["startup_state"] as? String == "complete")
         precondition(!passive.snapshot().armed && !passive.liveOutputs && !passive.liveMountOutputs)
+        precondition(passive.accessoryOutputsParkedForCamera, "Idle state with established OFF permits an independent camera pan")
         precondition(clock.pending.isEmpty)
         let savedCalibration = defaults.data(forKey: "ROBBubbleCalibration.v1")
         var custom = ROBBubbleCalibration(); custom.stowTilt = 7810; custom.stowPan = 4210

@@ -16,6 +16,7 @@ import AVFoundation
 /// camera buffers.
 @objcMembers public final class ROBPersonTrackingObservation: NSObject {
     public let source: String
+    public private(set) var hasHeadLandmarks = false
     public let headX: Double
     public let headY: Double
     public let boundsX: Double
@@ -101,7 +102,7 @@ import AVFoundation
         let confidencePoints = headPoints.isEmpty ? bodyPoints : headPoints
         let confidence = confidencePoints.map { Double($0.confidence) }.reduce(0, +)
             / Double(confidencePoints.count)
-        return ROBPersonTrackingObservation(
+        let result = ROBPersonTrackingObservation(
             source: source,
             headX: min(1, max(0, headLocation.x)),
             headY: min(1, max(0, headLocation.y)),
@@ -112,6 +113,8 @@ import AVFoundation
             confidence: confidence,
             capturedAtUptime: capturedAtUptime
         )
+        result.hasHeadLandmarks = !headPoints.isEmpty
+        return result
     }
 }
 
@@ -119,7 +122,7 @@ import AVFoundation
 @objcMembers final class CameraOverlayManager: NSObject {
     let depthOverlayView: NSImageView
     let poseView: PoseDrawingView
-    var onBodyPoseDetected: (([VNHumanBodyPoseObservation]) -> Void)?
+    var onBodyPoseDetected: (([VNHumanBodyPoseObservation], TimeInterval) -> Void)?
     
     private let depthOverlayRenderer = ROBDepthOverlayRenderer()
     private let visionAnalysisQueue = DispatchQueue(label: "com.orbitusrobotics.cerebro.realtime-pose-overlay", qos: .userInitiated)
@@ -127,16 +130,16 @@ import AVFoundation
     private var visionAnalysisInFlight = false
     private var lastVisionProcessingUpdate: CFTimeInterval = 0
     
-    private lazy var humanBodyPoseRequest: VNDetectHumanBodyPoseRequest = {
+    private func humanBodyPoseRequest(frameUptime: TimeInterval) -> VNDetectHumanBodyPoseRequest {
         VNDetectHumanBodyPoseRequest { [weak self] request, error in
             let observations = (request.results as? [VNHumanBodyPoseObservation]) ?? []
             DispatchQueue.main.async {
                 self?.poseView.bodyPose_observations = observations
                 self?.poseView.needsDisplay = true
-                self?.onBodyPoseDetected?(observations)
+                self?.onBodyPoseDetected?(observations, frameUptime)
             }
         }
-    }()
+    }
     
     private lazy var humanHandPoseRequest: VNDetectHumanHandPoseRequest = {
         VNDetectHumanHandPoseRequest { [weak self] request, error in
@@ -194,7 +197,8 @@ import AVFoundation
         depthFrame: CameraDepthFrame?,
         poseEnabled: Bool,
         depthOpacity: Double,
-        processingFPS: Double
+        processingFPS: Double,
+        sensorTimeMilliseconds: Double? = nil
     ) {
         // 1. Process Depth overlay if available
         if let depth = depthFrame {
@@ -231,6 +235,9 @@ import AVFoundation
         visionAnalysisInFlight = true
         visionAdmissionLock.unlock()
         
+        // Preserve sensor age through inference and main-queue delivery.
+        let age = sensorTimeMilliseconds.map { Date().timeIntervalSince1970 - $0 / 1000 } ?? 0
+        let frameUptime = ProcessInfo.processInfo.systemUptime - age
         visionAnalysisQueue.async { [weak self] in
             guard let self else { return }
             defer {
@@ -241,7 +248,7 @@ import AVFoundation
             
             let imageRequestHandler = VNImageRequestHandler(cmSampleBuffer: sampleBuffer, options: [:])
             var requests: [VNRequest] = []
-            requests.append(self.humanBodyPoseRequest)
+            requests.append(self.humanBodyPoseRequest(frameUptime: frameUptime))
             requests.append(self.humanHandPoseRequest)
             
             try? imageRequestHandler.perform(requests)

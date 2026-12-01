@@ -2,7 +2,7 @@ import Foundation
 
 /// A single-use challenge. Its transcript entry point is called only for final local microphone results.
 @objcMembers final class ROBCopilotMotionReview: NSObject {
-    private(set) static var currentStatus = "Say ROB followed by your command. Say ROB stop to request a hold."
+    private(set) static var currentStatus = "Ready for “Hey Rob.” Say “ROB stop” to request a hold."
     static func publishStatus(_ status: String) {
         currentStatus = status
         NotificationCenter.default.post(name: .init("ROBCopilotVoiceStatusChanged"), object: nil)

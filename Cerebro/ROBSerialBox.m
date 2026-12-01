@@ -359,6 +359,8 @@ static NSTimeInterval const kControllerSnapshotFreshnessSeconds = 0.6;
 @property (readwrite, retain) NSMutableData *baseSerialReceiveBuffer;
 @property (readwrite, assign) BOOL baseDetectionInProgress;
 @property (readwrite, assign) BOOL maestroConnectionValid;
+@property (readwrite, assign) NSUInteger neckWriteRevision;
+@property (readwrite, assign) NSTimeInterval reviewedCameraPanHoldUntil;
 @property (readwrite, assign) BOOL maestroReconnectScheduled;
 @property (readwrite, assign) BOOL maestroReconnectInProgress;
 @property (readwrite, assign) BOOL maestroMissingWasReported;
@@ -870,6 +872,7 @@ typedef enum : NSUInteger {
 - (void)invalidateNeckCommandStateWithStatus:(NSString *)status
 {
     @synchronized (self) {
+    self.neckWriteRevision++;
     self.safeNeckStartupGeneration += 1;
     self.safeNeckStartupInProgress = NO;
     self.safeNeckStartupPhase = ROBSafeNeckStartupPhaseInactive;
@@ -1623,6 +1626,7 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
                  firstChannel:(NSInteger)channel
                       targets:(NSArray<NSNumber *> *)targets
 {
+    self.neckWriteRevision++;
     // Opt in with the launch argument -ROBNeckCommandTrace YES. Log successful
     // wire writes, not render requests or assumed physical motion.
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -2174,6 +2178,49 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
             readyAt = fmax(readyAt, self.panRecenterSettleGate.readyAt);
         }
         return readyAt;
+    }
+}
+
+- (NSDictionary *)reviewedCameraPanState
+{
+    @synchronized (self) {
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        [self refreshSettledNeckEnvelopeAtTime:now];
+        NSString *reason = nil;
+        ROBNeckSafetyConfig config = self.neckSafetyConfiguration;
+        int32_t minTarget = 0, maxTarget = 0;
+        if (!self.maestroConnectionValid) reason = @"The camera head's Maestro controller is disconnected.";
+        else if (self.safeNeckStartupInProgress || self.personTrackingUprightTransitionActive ||
+                 self.personTrackingPostureSequenceActive || self.animationNeckActive ||
+                 now < self.manualNeckOverrideUntil || now < self.gestureNeckAuthorityUntil ||
+                 now < self.visionNeckAuthorityUntil) reason = @"Another neck command owns the camera head.";
+        else if (!self.neckCommandStateKnown || self.commandedNeckPanTarget <= 0 ||
+                 self.commandedLowerNeckTiltTarget <= 0 || self.commandedUpperNeckTiltTarget <= 0)
+            reason = @"The camera head needs an established active pan and tilt pose.";
+        else if (!self.panEnvelopeLowerTargetIsKnown || self.panEnvelopeLowerTarget != self.commandedLowerNeckTiltTarget ||
+                 !ROBNeckSafetyPanDegreesToTarget(&config, self.currentNeckPanMinimumDegrees, &minTarget) ||
+                 !ROBNeckSafetyPanDegreesToTarget(&config, self.currentNeckPanMaximumDegrees, &maxTarget) ||
+                 self.commandedNeckPanTarget < minTarget || self.commandedNeckPanTarget > maxTarget)
+            reason = @"The current lower-neck pose has no established pan envelope.";
+        BOOL settling = !reason && now < self.neckCommandReadyAtUptime;
+        if (settling) reason = @"The previous neck command is still settling.";
+        return @{@"status": reason ? @"blocked" : @"ready", @"detail": reason ?: @"Camera head ready.",
+                 @"settling": @(settling), @"revision": @(self.neckWriteRevision), @"pan": @(self.commandedNeckPanTarget),
+                 @"lower": @(self.commandedLowerNeckTiltTarget), @"upper": @(self.commandedUpperNeckTiltTarget),
+                 @"min_pan": @(minTarget), @"max_pan": @(maxTarget), @"targets_per_degree": @(config.panTargetsPerDegree),
+                 @"measured_motion": @NO};
+    }
+}
+
+- (BOOL)requestReviewedCameraPanTarget:(NSInteger)target expectedState:(NSDictionary *)expected
+{
+    @synchronized (self) {
+        NSDictionary *state = self.reviewedCameraPanState;
+        if (!NSThread.isMainThread || ![state[@"status"] isEqual:@"ready"] || ![state isEqual:expected] ||
+            target < [state[@"min_pan"] integerValue] || target > [state[@"max_pan"] integerValue]) return NO;
+        return [self applySafeNeckPanTarget:(int)target lowerTiltTarget:(int)self.commandedLowerNeckTiltTarget
+                         desiredUpperTarget:(int)self.commandedUpperNeckTiltTarget includeLower:NO
+              allowSupervisedLowerRecovery:NO source:@"Copilot camera head"] == ROBNeckCommandDispositionAppliedCommand;
     }
 }
 
@@ -3235,6 +3282,12 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
         return ROBNeckCommandDispositionRejected;
     }
 
+    BOOL cameraPanOnly = [source isEqualToString:@"Copilot camera head"];
+    if (cameraPanOnly && (includeLower || allowSupervisedLowerRecovery ||
+        panResult.panTarget != panTarget || panTarget == ROBNeckSafetyTargetOff)) {
+        return ROBNeckCommandDispositionRejected;
+    }
+
     BOOL panTargetChanged = !self.neckPanCommandKnown
         || panResult.panTarget != self.commandedNeckPanTarget;
     BOOL panWriteSucceeded = !panTargetChanged
@@ -3274,6 +3327,14 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
         panResult.panTarget,
         &degrees
     ) ? degrees : NAN;
+
+    if (cameraPanOnly) {
+        // This caller owns pan alone. Leave the tilt commands and leveling demand intact.
+        self.neckCommandSource = source;
+        self.neckCommandSafetyStatus = @"Reviewed camera pan within the established neck envelope.";
+        self.reviewedCameraPanHoldUntil = self.neckCommandReadyAtUptime + 0.4;
+        return ROBNeckCommandDispositionAppliedCommand;
+    }
 
     int lowerForLeveling = (lowerChangeRequested
                             && !lowerHeldForDisabledUpper
@@ -4284,6 +4345,7 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
         && now < self.visionNeckAuthorityUntil;
     BOOL torsoMayResumeNeck = operatorInitiated
         || !self.torsoNeckAuthorityRequiresOperatorAction;
+    BOOL reviewedCameraOwnsNeck = !operatorInitiated && now < self.reviewedCameraPanHoldUntil;
     BOOL servoControlOwnsNeck = !operatorInitiated
         && [self.neckCommandSource isEqualToString:kROBServoControlSource]
         && now < self.manualNeckOverrideUntil;
@@ -4306,6 +4368,7 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
     BOOL personCenteringOwnsNeck = !operatorInitiated
         && [self.neckCommandSource isEqualToString:kROBPersonTrackingCenteringSource];
     if (!routineOwnsNeck
+        && !reviewedCameraOwnsNeck
         && !servoControlOwnsNeck
         && !gestureOwnsNeck
         && !visionOwnsNeck

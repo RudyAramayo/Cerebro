@@ -17,6 +17,10 @@ final class ROBLocalObservationStore {
 enum ROBAstraCopilotTests {
     typealias Object = [String: Any]
 
+    static let profile = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Cerebro/Cerebro-Copilot.md")
+    static let history = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
     static func emit(_ packet: Object) {
         var bytes = try! JSONSerialization.data(withJSONObject: packet)
         bytes.append(10)
@@ -53,6 +57,7 @@ enum ROBAstraCopilotTests {
                 reply(["config": ["features": features, "web_search": "disabled", "forced_login_method": "chatgpt",
                                   "mcp_servers": ["external": ["enabled": true]]]])
             case "thread/start":
+                precondition((args["baseInstructions"] as? String)?.contains("Expressive head and attention") == true)
                 precondition(number == 0 && args["model"] as? String == "gpt-6.2-astra")
                 precondition(args["ephemeral"] as? Bool == true && args["sandbox"] as? String == "read-only")
                 let config = args["config"] as! Object, servers = config["mcp_servers"] as! Object
@@ -66,6 +71,18 @@ enum ROBAstraCopilotTests {
                 turn = UUID().uuidString
                 let items = args["input"] as! [Object]
                 precondition(args["threadId"] as? String == thread)
+                if mode == "continuity" {
+                    let current = items.last!["text"] as! String
+                    let historyAttached = (items.first?["text"] as? String)?.hasPrefix("Cerebro historical conversation") == true
+                    if current == "Check after restart" || current == "Check after rotation" {
+                        precondition(number == 1 && historyAttached)
+                        let checkpoint = items.first!["text"] as! String
+                        precondition(checkpoint.contains("Remember my bench label is Tangerine") && checkpoint.contains("Previous reply"))
+                    } else { precondition(!historyAttached) }
+                    reply(["turn": ["id": turn]])
+                    done("Previous reply from a completed turn.")
+                    continue
+                }
                 precondition(items.compactMap { $0["type"] as? String }.contains("image") == (number == 2))
                 reply(["turn": ["id": turn]])
                 switch number {
@@ -100,6 +117,12 @@ enum ROBAstraCopilotTests {
         if CommandLine.arguments.contains("app-server") { fixture(); return }
         precondition(ROBAstraCopilot.admits("robot_capabilities", [:]))
         precondition(ROBAstraCopilot.admits("arm_control", ["command": "right_pickup_can"]))
+        for command in ["status", "pan_left", "pan_right", "pan_left_right", "glance", "track_person"] {
+            precondition(ROBAstraCopilot.admits("camera_control", ["command": command]))
+        }
+        for arguments: Object in [[:], ["command":"set_angle"], ["command":"pan_left","degrees":45], ["command":true]] {
+            precondition(!ROBAstraCopilot.admits("camera_control", arguments))
+        }
         precondition(ROBAstraCopilot.admits("pour_preview", [:]))
         precondition(!ROBAstraCopilot.admits("pour_preview", ["execute": true]))
         precondition(!ROBAstraCopilot.admits("arm_control", ["command": "grab", "object": 42]))
@@ -110,7 +133,7 @@ enum ROBAstraCopilotTests {
         precondition(!ROBAstraCopilot.admits("loiter_control", ["command": "turn_left"]))
         precondition(ROBAstraCopilot.admits("loiter_control", ["command": "turn_right", "session_id": "current"]))
         let executable = URL(fileURLWithPath: CommandLine.arguments[0])
-        let app = ROBAstraCopilot(executable: { executable })
+        let app = ROBAstraCopilot(executable: { executable }, profileURL: profile, historyDirectory: history)
         var calls = 0
         var cancellations = 0
         let observer = NotificationCenter.default.addObserver(forName: Notification.Name("ROBAstraCopilotTurnCancelled"),
@@ -130,7 +153,7 @@ enum ROBAstraCopilotTests {
                 app.send("Cancellation fixture", includeFrontCamera: false, tool: tool) { last in
                     precondition(last == "Astra conversation stopped." && cancellations == 1 && calls == 2)
                     NotificationCenter.default.removeObserver(observer)
-                    verifyAuthenticationAndScope(executable)
+                    verifyRotationAndRestart(executable)
                 }
             }
         }
@@ -139,13 +162,35 @@ enum ROBAstraCopilotTests {
         RunLoop.main.run()
     }
 
+    static func verifyRotationAndRestart(_ executable: URL) {
+        let folder = history.appendingPathComponent("checkpoint-fixture")
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let child = folder.appendingPathComponent("continuity")
+        try! FileManager.default.createSymbolicLink(at: child, withDestinationURL: executable)
+        func make() -> ROBAstraCopilot {
+            ROBAstraCopilot(executable: { child }, profileURL: profile, historyDirectory: folder)
+        }
+        var app = make()
+        let messages = ["Remember my bench label is Tangerine"] + (1...11).map { "Question " + String($0) }
+            + ["Check after rotation", "Check after restart"]
+        func run(_ index: Int) {
+            if index == messages.count { app.cancel(); verifyAuthenticationAndScope(executable); return }
+            if index == messages.count - 1 { app.cancel(); app = make() }
+            app.send(messages[index], includeFrontCamera: false, tool: { _, _, _ in fatalError("Recall requested an action") }) { reply in
+                precondition(reply == "Previous reply from a completed turn.", reply)
+                run(index + 1)
+            }
+        }
+        run(0)
+    }
+
     static func verifyAuthenticationAndScope(_ executable: URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         func verify(_ mode: String, expectedMessage: String, next: @escaping () -> Void) {
             let path = directory.appendingPathComponent(mode)
             try! FileManager.default.createSymbolicLink(at: path, withDestinationURL: executable)
-            let app = ROBAstraCopilot(executable: { path })
+            let app = ROBAstraCopilot(executable: { path }, profileURL: profile, historyDirectory: history)
             app.send("No prompt may be sent", includeFrontCamera: false, tool: { _, _, _ in fatalError("Unexpected tool") }) { result in
                 precondition(result.contains(expectedMessage), result)
                 next()
@@ -154,6 +199,7 @@ enum ROBAstraCopilotTests {
         verify("api-key", expectedMessage: "ChatGPT sign-in") {
             verify("extra-tools", expectedMessage: "additional tools") {
                 try! FileManager.default.removeItem(at: directory)
+                try! FileManager.default.removeItem(at: history)
                 print("Astra transport, scope, sign-in, turn continuity, camera opt-in, replay rejection and cancellation fixtures passed.")
                 exit(0)
             }

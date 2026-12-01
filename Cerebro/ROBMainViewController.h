@@ -92,6 +92,7 @@
 - (void) didRespond: (NSString *) responseText;
 //Tracking
 - (void) didSeeNewPeople:(NSArray<VNFaceObservation*>*)observations;
+- (void)updateCopilotCameraPerson:(nullable ROBPersonTrackingObservation *)person;
 - (void)didTrackHumanPoses:(NSArray<ROBPersonTrackingObservation *> *)observations;
 - (void) didCaptureCameraSampleBuffer:(CMSampleBufferRef)sampleBuffer;
 - (void)didCaptureAlignedDepthData:(NSData *)depthData

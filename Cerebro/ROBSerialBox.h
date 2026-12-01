@@ -136,6 +136,9 @@ typedef NS_ENUM(NSInteger, ROBNeckCommandDisposition) {
 @property (readonly, copy) NSString *neckCommandSource;
 @property (readonly, copy) NSString *neckCommandSafetyStatus;
 
+/// Established commanded pose, pan envelope and revision for exact pan-only review.
+- (NSDictionary *)reviewedCameraPanState;
+- (BOOL)requestReviewedCameraPanTarget:(NSInteger)target expectedState:(NSDictionary *)expected;
 - (ROBNeckSafetyConfig)neckSafetyConfiguration;
 - (BOOL)applyNeckSafetyConfiguration:(ROBNeckSafetyConfig)configuration;
 /// Persists the runtime leveling mode and, when all three active commands are

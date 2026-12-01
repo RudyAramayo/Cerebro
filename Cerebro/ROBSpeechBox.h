@@ -20,6 +20,9 @@ FOUNDATION_EXPORT NSString * _Nonnull const ROBSpeechAcknowledgementPhraseDefaul
 FOUNDATION_EXPORT NSString * _Nonnull const ROBDefaultSpeechAcknowledgementPhrase;
 FOUNDATION_EXPORT NSArray<NSString *> * _Nonnull ROBResolvedSpeechAcknowledgementPhrases(void);
 FOUNDATION_EXPORT NSString * _Nonnull ROBResolvedSpeechAcknowledgementPhrase(void);
+/// Returns the end of a leading "Hey Rob" address, or NSNotFound for ordinary speech.
+FOUNDATION_EXPORT NSUInteger ROBLocalWakePrefixLength(NSString * _Nullable transcript);
+FOUNDATION_EXPORT BOOL ROBLocalConversationEndPhrase(NSString * _Nullable transcript);
 /// Local interruption only; this predicate never grants positive authority.
 FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable transcript);
 
@@ -31,6 +34,7 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 - (void)willSpeakWord:(NSRange)characterRange ofString:(NSString *)string;
 
 @optional
+- (void)didRecognizeLocalConversationEnd;
 - (void)didRecognizeLocalPriorityStop:(NSString *)transcript;
 /// Exactly one clean final transcript, captured by the on-device recognizer.
 - (void)didRecognizeLocalMicrophoneText:(NSString *)transcript;

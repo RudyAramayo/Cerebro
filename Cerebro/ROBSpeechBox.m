@@ -28,6 +28,34 @@ NSString * const ROBSpeechVoicePreferencesDidChangeNotification = @"ROBSpeechVoi
 NSString * const ROBSpeechAcknowledgementPhraseDefaultsKey = @"ROBSpokenAcknowledgementPhrase";
 NSString * const ROBDefaultSpeechAcknowledgementPhrase = @"I hear you.";
 
+NSUInteger ROBLocalWakePrefixLength(NSString *transcript)
+{
+    if (!transcript.length) { return NSNotFound; }
+    // Apple can transcribe "Rob, Rob" or "Hey Rob, hey Rob" in one recognition result.
+    // Anchor to the start so a discussion about Rob does not open the microphone to Astra.
+    static NSRegularExpression *address;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *separators = @"[\\s\\p{P}]*";
+        NSString *name = @"(?:robb?ie|robb?y|robot|robb?|r[ .]+o[ .]+b)";
+        NSString *pattern = [NSString stringWithFormat:@"^%@(?:(?:hey\\b%@)?%@\\b%@)+", separators, separators, name, separators];
+        address = [NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+    NSRange match = [address rangeOfFirstMatchInString:transcript options:0 range:NSMakeRange(0, transcript.length)];
+    return match.location == NSNotFound ? NSNotFound : NSMaxRange(match);
+}
+
+BOOL ROBLocalConversationEndPhrase(NSString *transcript)
+{
+    NSUInteger prefix = ROBLocalWakePrefixLength(transcript);
+    NSString *body = prefix == NSNotFound ? transcript : [transcript substringFromIndex:prefix];
+    NSArray *words = [[body.lowercaseString componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet]
+        filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
+    NSString *normalized = [words componentsJoinedByString:@" "];
+    return [normalized isEqual:@"stop listening"] || [normalized isEqual:@"end conversation"] ||
+        [normalized isEqual:@"end this conversation"];
+}
+
 BOOL ROBLocalSpeechContainsPriorityStop(NSString *transcript)
 {
     NSString *normalized = [[transcript lowercaseString] stringByReplacingOccurrencesOfString:@"’" withString:@"'"];
@@ -132,6 +160,7 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 @property (atomic, assign) BOOL copilotSpeechStopOnly;
 @property (nonatomic, copy) void (^copilotSpeechCompletion)(BOOL);
 @property (nonatomic, assign) BOOL copilotSpeechFinished;
+@property (nonatomic, assign) BOOL fixedListeningAcknowledgement;
 @property (nonatomic, assign) NSUInteger deliveredLocalFinalGeneration;
 @property (nonatomic, assign) NSUInteger assistantStatusGeneration;
 @property (nonatomic, assign) BOOL assistantStatusResumeRecognition;
@@ -757,6 +786,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     }
     self.speechRequest = [SFSpeechAudioBufferRecognitionRequest new];
     self.speechRequest.shouldReportPartialResults = YES;
+    self.speechRequest.contextualStrings = @[@"Hey Rob", @"Rob", @"Hey Robbie", @"stop listening"];
     self.speechRequest.requiresOnDeviceRecognition = YES;
 
     __weak typeof(self) weakSelf = self;
@@ -791,7 +821,14 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
                         return;
                     }
                 }
-                [self scheduleRecognizerRestart];
+                if (isFinal && !error) {
+                    // A successful endpoint can accept the next utterance immediately.
+                    // Keep the retry delay for actual Apple Speech errors.
+                    [self teardownSpeechRecognition];
+                    [self startRecognizer];
+                } else {
+                    [self scheduleRecognizerRestart];
+                }
             }
         });
     }];
@@ -826,6 +863,21 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     if (self.localPriorityStopConsumed && self.localPriorityStopRecognitionGeneration == generation) { return; }
     // Negative interruption bypasses speech output, wake words, finalization,
     // authorization and conversational debounce. Nothing positive uses it.
+    // A complete privacy request can close the conversation. A shorter "stop" hypothesis
+    // always takes the immediate hold path below and closes dialogue at the same time.
+    if (ROBLocalConversationEndPhrase(transcription) &&
+        (!self.recognitionContainsSpeechOutput || (self.copilotSpeechStopOnly && ROBLocalSpeechContainsPriorityStop(transcription))) &&
+        (!self.isSpeaking || self.copilotSpeechStopOnly) &&
+        (isFinal || ROBLocalSpeechContainsPriorityStop(transcription)) &&
+        [self.delegate respondsToSelector:@selector(didRecognizeLocalConversationEnd)]) {
+        self.localPriorityStopConsumed = YES;
+        self.localPriorityStopRecognitionGeneration = generation;
+        [self.debounceSpeechInputTimer invalidate];
+        self.debounceSpeechInputTimer = nil;
+        [self.speechRequest endAudio];
+        [self.delegate didRecognizeLocalConversationEnd];
+        return;
+    }
     if ([self consumeLocalPriorityStop:transcription generation:generation]) { return; }
     if (self.isSpeaking || self.assistantStatusInputSuppressed || self.recognitionContainsSpeechOutput ||
         self.deliveredLocalFinalGeneration == generation || transcription.length == 0) { return; }
@@ -849,7 +901,9 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     // Endpoint a quiet utterance. A partial hypothesis cannot dispatch a command.
     BOOL pendingAnswer = [self.delegate respondsToSelector:@selector(shouldFinalizeLocalMicrophoneAuthorization:)] &&
         [self.delegate shouldFinalizeLocalMicrophoneAuthorization:transcription];
-    self.debounceSpeechInputTimer = [NSTimer scheduledTimerWithTimeInterval:(pendingAnswer ? 0.75 : 1.2) repeats:NO block:^(NSTimer *timer) {
+    BOOL wakeOnly = ROBLocalWakePrefixLength(transcription) == transcription.length;
+    NSTimeInterval silence = wakeOnly ? 0.7 : (pendingAnswer ? 0.75 : 1.2);
+    self.debounceSpeechInputTimer = [NSTimer scheduledTimerWithTimeInterval:silence repeats:NO block:^(NSTimer *timer) {
         if (self.isShuttingDown || self.assistantStatusInputSuppressed || self.isSpeaking ||
             self.recognitionContainsSpeechOutput || generation != self.recognitionGeneration) { return; }
         [self.speechRequest endAudio];
@@ -1201,6 +1255,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     self.assistantStatusGeneration += 1;
     self.assistantStatusResumeRecognition = self.microphoneTapInstalled;
     self.copilotSpeechStopOnly = YES;
+    self.fixedListeningAcknowledgement = [text isEqual:@"Listening."];
     self.assistantStatusInputSuppressed = YES;
     self.recognitionContainsSpeechOutput = YES;
     self.copilotSpeechCompletion = completion;
@@ -1245,7 +1300,10 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 {
     NSUInteger generation = self.assistantStatusGeneration;
     // Retain suppression through the acoustic tail and cancelled utterances.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // The fixed single-word wake acknowledgement contains no command or approval.
+    // Resume promptly after "Listening" so an immediate follow-up keeps its first word.
+    NSTimeInterval speakerTail = self.copilotSpeechStopOnly && self.fixedListeningAcknowledgement ? 0.12 : 0.5;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(speakerTail * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.isShuttingDown || !self.assistantStatusInputSuppressed ||
             generation != self.assistantStatusGeneration || self.pendingSpeechUtterances.count != 0) { return; }
         BOOL resume = self.assistantStatusResumeRecognition;

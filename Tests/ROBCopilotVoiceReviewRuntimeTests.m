@@ -22,6 +22,7 @@
 @property BOOL isLocalCopilotVoiceReady;
 @property(copy) NSString *utterance;
 @property(copy) void (^completion)(BOOL);
+@property BOOL delayReadback;
 @end
 @implementation TestSpeech
 - (BOOL)sayCopilotCue:(NSString *)cue completion:(void (^)(BOOL))completion {
@@ -31,20 +32,23 @@
 }
 - (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^)(BOOL))completion {
     self.utterance = text;
-    if (completion) { completion(YES); }
+    if (self.delayReadback) { self.completion = completion; }
+    else if (completion) { completion(YES); }
     return YES;
 }
 @end
 
 @interface TestAI : NSObject
 @property(copy) NSString *command;
-@property BOOL image;
+@property BOOL image, delayReply;
+@property(copy) void (^reply)(NSString *);
 @property NSUInteger count, cancellations;
 @end
 @implementation TestAI
 - (void)cancelCopilot { self.cancellations++; }
 - (void)sendCopilotText:(NSString *)command includeFrontCamera:(BOOL)camera completion:(void (^)(NSString *))reply {
-    self.command = command; self.image = camera; self.count++; reply(@"Fixture reports camera offline.");
+    self.command = command; self.image = camera; self.count++;
+    if (self.delayReply) { self.reply = reply; } else { reply(@"Fixture reports camera offline."); }
 }
 @end
 
@@ -86,6 +90,10 @@ int main(int argc, char **argv) { @autoreleasepool {
                              imp_implementationWithBlock(^(id receiver, NSString *text, BOOL fromUser) {}));
     TestAI *ai = [TestAI new];
     [controller setValue:ai forKey:@"robAI"];
+    Class faces = NSClassFromString(@"Cerebro.ROBFaceRecognitionService");
+    check(faces != Nil, @"load legacy non-addressed transcript handler");
+    method_setImplementation(class_getInstanceMethod(faces, NSSelectorFromString(@"noteConversationTranscript:")),
+                             imp_implementationWithBlock(^BOOL(id receiver, NSString *text) { return NO; }));
     [controller didRecognizeLocalMicrophoneText:@"Rob, what is your camera status?"];
     check(ai.count == 1 && !ai.image && [speech.utterance isEqual:@"Fixture reports camera offline."], @"ordinary spoken request and spoken result");
     [controller didRecognizeLocalMicrophoneText:@"Hey Robbie, share front camera and identify the can."];
@@ -108,6 +116,42 @@ int main(int argc, char **argv) { @autoreleasepool {
     }));
     [controller didRecognizeLocalMicrophoneText:@"Rob, open ChatGPT with read my draft"];
     check([desktopDraft isEqual:@"read my draft"] && ai.count == 4 && !performed, @"spoken desktop draft never enters robot tools");
+    [controller didRecognizeLocalMicrophoneText:@"Hey Rob, hey Rob."];
+    check(ai.count == 4 && [speech.utterance isEqual:@"Listening."], @"repeated wake is a local acknowledgement");
+    speech.delayReadback = YES;
+    [controller didRecognizeLocalMicrophoneText:@"Read the camera status"];
+    check(ai.count == 5 && [[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue] == DBL_MAX, @"follow-up remains active while reply is speaking");
+    speech.completion(YES); speech.delayReadback = NO;
+    NSTimeInterval remaining = [[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue] - NSProcessInfo.processInfo.systemUptime;
+    check(remaining > 44 && remaining <= 45, @"45 seconds of idle time begins after the completed readback");
+    [controller didRecognizeLocalMicrophoneText:@"What else is available"];
+    check(ai.count == 6, @"multiple follow-ups require no wake word");
+    [controller setValue:@(NSProcessInfo.processInfo.systemUptime - 1) forKey:@"copilotVoiceAttentionUntil"];
+    [controller didRecognizeLocalMicrophoneText:@"Read the camera status"];
+    check(ai.count == 6, @"silence expiry blocks subsequent nameless commands");
+    ai.delayReply = YES;
+    [controller didRecognizeLocalMicrophoneText:@"Hey Rob, give me a status update"];
+    check(ai.count == 7 && ai.reply && [[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue] == DBL_MAX, @"direct wake and request stays active during model processing");
+    [controller didRecognizeLocalMicrophoneText:@"stop listening"];
+    ai.reply(@"late model callback"); ai.delayReply = NO;
+    check(![[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue] && [speech.utterance isEqual:@"Conversation closed."], @"privacy request closes, cancels model, and discards stale reply");
+    [controller didRecognizeLocalMicrophoneText:@"Read the camera status"];
+    check(ai.count == 7, @"conversation stays closed after late model reply");
+    speech.delayReadback = YES;
+    [controller didRecognizeLocalMicrophoneText:@"Hey Rob"];
+    void (^oldWakeCue)(BOOL) = speech.completion;
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"]; speech.delayReadback = NO;
+    oldWakeCue(YES);
+    check(![[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue], @"a stale speech completion cannot reopen a closed conversation");
+    [controller didRecognizeLocalMicrophoneText:@"They mentioned Rob at lunch"];
+    check(ai.count == 7, @"embedded names do not wake");
+    [controller didRecognizeLocalMicrophoneText:@"R.O.B., repeat that"];
+    check(ai.count == 8, @"punctuated spelling starts a new conversation");
+    propose(controller);
+    NSString *privacyChallenge = answer(controller);
+    [controller didRecognizeLocalMicrophoneText:@"stop listening"];
+    [controller acceptLocalMicrophoneAuthorization:privacyChallenge];
+    check(!sent && !performed && replies == 1 && [lastStatus isEqual:@"cancelled"], @"privacy request revokes an outstanding motion challenge");
     propose(controller);
     NSString *first = answer(controller);
     check([speech.utterance.lowercaseString containsString:first.lowercaseString], @"hear generated action-bound phrase");
@@ -145,6 +189,10 @@ int main(int argc, char **argv) { @autoreleasepool {
     propose(controller); speech.completion(YES);
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:15.3]];
     check(!sent && !performed && replies == 1 && [lastStatus isEqual:@"cancelled"], @"15 second expiry");
-    puts("Built Cerebro voice review passed: completed dispatch, replay, mismatch, cancellation, cue failures, late callback, unavailable microphone and expiry. No hardware or Messages send.");
+    [controller didRecognizeLocalMicrophoneText:@"Hey Rob"];
+    check([controller valueForKey:@"copilotVoiceInteractionID"] != nil, @"wake starts an actual idle timer");
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:45.3]];
+    check(![controller valueForKey:@"copilotVoiceInteractionID"] && ![[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue], @"real idle timer closes the conversation");
+    puts("Built Cerebro voice checks passed. Wake, repeated follow-ups, 45-second silence, privacy, cancellation, late callbacks, spoken review and expiry used local fixtures only.");
     fflush(stdout); _Exit(0);
 } }

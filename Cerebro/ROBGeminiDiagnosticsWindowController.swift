@@ -23,7 +23,7 @@ import AppKit
         let heading = NSTextField(labelWithString: "Astra Copilot")
         heading.font = .boldSystemFont(ofSize: 19)
         let description = NSTextField(wrappingLabelWithString:
-            "Astra uses your signed-in ChatGPT account through Codex. Say ROB followed by your request. Cerebro reads proposed motion aloud and listens for your answer. Say ROB stop to request an immediate hold.")
+            "Astra uses your signed-in ChatGPT account through Codex. Say “Hey Rob” to start a conversation. It closes after 45 seconds of inactivity or when you say “stop listening.” Say “ROB stop” to request an immediate hold.")
         let retired = NSTextField(wrappingLabelWithString:
             "Gemini Live and OpenAI Realtime are disabled. Saved API keys and previous microphone or camera settings cannot open either connection.")
         let open = NSButton(title: "Open Astra Copilot", target: self, action: #selector(openCopilot))
