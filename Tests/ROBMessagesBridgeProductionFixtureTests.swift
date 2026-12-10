@@ -234,6 +234,27 @@ private final class FixtureTranscriptStore: ROBMessagesTranscriptStoring, @unche
     }
 }
 
+private final class FixtureAutomationProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [Bool] = []
+    private let answer: @Sendable (Int) -> String?
+
+    init(answer: @escaping @Sendable (Int) -> String? = { _ in nil }) {
+        self.answer = answer
+    }
+
+    func check(_ askUserIfNeeded: Bool) -> String? {
+        let number = lock.withLock {
+            calls.append(askUserIfNeeded)
+            return calls.count
+        }
+        precondition(!Thread.isMainThread, "Messages startup queried Apple Events on the main thread")
+        return answer(number)
+    }
+
+    var prompts: [Bool] { lock.withLock { calls } }
+}
+
 private final class FixtureReplySender: ROBMessagesReplySending, @unchecked Sendable {
     struct Reply: Equatable {
         let text: String
@@ -640,7 +661,7 @@ private struct ROBMessagesBridgeProductionFixtureTests {
         let imageLoader = FixtureImageLoader()
         let transcriptStore = FixtureTranscriptStore()
         let inbox = ROBMessagesSQLiteInbox(databaseURL: database.url)
-        var automationPermissionChecks: [Bool] = []
+        let automationProbe = FixtureAutomationProbe()
         let bridge = ROBMessagesBridge(
             inbox: inbox,
             imageLoader: imageLoader,
@@ -648,10 +669,7 @@ private struct ROBMessagesBridgeProductionFixtureTests {
             replySender: replies,
             administratorCommandExecutor: administratorCommandExecutor,
             aiResponder: ai,
-            automationPermissionCheck: { askUserIfNeeded in
-                automationPermissionChecks.append(askUserIfNeeded)
-                return nil
-            }
+            automationPermissionCheck: { automationProbe.check($0) }
         )
         bridge.start()
         defer { bridge.stop() }
@@ -661,7 +679,7 @@ private struct ROBMessagesBridgeProductionFixtureTests {
         }
         let listeningStatus = bridge.statusSnapshot()
         try expect(
-            automationPermissionChecks == [false],
+            automationProbe.prompts == [false],
             "Bridge initialization did not perform one non-prompting Automation check"
         )
         try expect(!listeningStatus.allowAllSenders, "Restricted mode was reported as public")
@@ -1367,31 +1385,50 @@ private struct ROBMessagesBridgeProductionFixtureTests {
         )
         transcriptStore.setRejectsReplies(false)
 
-        var deniedAutomationChecks: [Bool] = []
-        let deniedAutomationBridge = ROBMessagesBridge(
-            inbox: inbox,
-            transcriptStore: transcriptStore,
-            replySender: FixtureReplySender(),
-            aiResponder: ROBMessagesAIResponder(),
-            automationPermissionCheck: { askUserIfNeeded in
-                deniedAutomationChecks.append(askUserIfNeeded)
-                return "Fixture Automation permission denied"
+        // Hold the first system check across reloads. Its stale grant must not open the inbox.
+        let releaseCheck = DispatchSemaphore(value: 0)
+        let completedThirdCheck = DispatchSemaphore(value: 0)
+        let delayedProbe = FixtureAutomationProbe { call in
+            if call == 1 || call == 3 {
+                guard releaseCheck.wait(timeout: .now() + 5) == .success else { return "Fixture check timed out" }
+                if call == 3 { completedThirdCheck.signal() }
+                return nil
             }
+            return "Fixture Automation permission denied"
+        }
+        let delayedBridge = ROBMessagesBridge(
+            inbox: inbox, transcriptStore: transcriptStore, replySender: FixtureReplySender(),
+            aiResponder: ROBMessagesAIResponder(),
+            automationPermissionCheck: { delayedProbe.check($0) }
         )
-        deniedAutomationBridge.start()
-        let deniedStartupState = deniedAutomationBridge.statusSnapshot().state
-        try expect(
-            deniedStartupState == "Automation permission required",
-            "A denied startup Automation check entered \(deniedStartupState)"
-        )
-        deniedAutomationBridge.reloadConfiguration()
-        try expect(
-            deniedAutomationChecks == [false, false]
-                && deniedAutomationBridge.statusSnapshot().state
-                    == "Automation permission required",
-            "A configuration reload bypassed the denied Automation check"
-        )
-        deniedAutomationBridge.stop()
+        delayedBridge.start()
+        defer { releaseCheck.signal(); delayedBridge.stop() }
+        try expect(delayedBridge.statusSnapshot().state == "Checking Messages Automation",
+                   "Bridge startup waited for a system response")
+        try await waitUntil("Background check did not begin") { delayedProbe.prompts.count == 1 }
+        delayedBridge.reloadConfiguration()
+        delayedBridge.reloadConfiguration()
+        try expect(delayedProbe.prompts == [false], "Reload opened another pending Automation probe")
+        releaseCheck.signal()
+        try await waitUntil("The latest configuration did not report Automation denied") {
+            delayedBridge.statusSnapshot().state == "Automation permission required"
+        }
+        try expect(delayedProbe.prompts == [false, false],
+                   "Reloads did not coalesce into one fresh, non-prompting check")
+        delayedBridge.reloadConfiguration()
+        try await waitUntil("The third delayed check did not begin") { delayedProbe.prompts.count == 3 }
+        delayedBridge.stop()
+        releaseCheck.signal()
+        try await waitUntil("The system did not return its stale grant") {
+            completedThirdCheck.wait(timeout: .now()) == .success
+        }
+        // A restart needs its own check even when the earlier grant returns late.
+        try expect(delayedBridge.statusSnapshot().state == "stopped", "A stale grant reopened a stopped bridge")
+        delayedBridge.start()
+        try await waitUntil("Restart consumed a grant from before stop") {
+            delayedBridge.statusSnapshot().state == "Automation permission required"
+        }
+        try expect(delayedProbe.prompts == [false, false, false, false], "Startup requested a consent prompt")
 
         print("ROB production Messages bridge fixtures passed")
     }

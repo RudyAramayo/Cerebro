@@ -48,6 +48,8 @@ Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the curre
 
 1. Open **Window → ChatGPT Copilot**. Under **Voice commands**, select **Set Up Voice Input**. Start here if Cerebro is missing from the Speech Recognition list in System Settings.
 
+When the Messages AI Bridge is enabled, Cerebro checks permission to control Messages in the background at launch. You can open **Window → ChatGPT Copilot** and choose **Set Up Voice Input** while the bridge waits. The bridge starts reading and replying to messages after its own access checks succeed. Speech Recognition and Messages Automation have separate controls.
+
 ![The Voice commands section in ChatGPT Copilot includes the Set Up Voice Input button for requesting speech access.](images/chatgpt-copilot/speech-permission.webp)
 
 *Select Set Up Voice Input in Cerebro. This capture shows the native development panel with a simulated permission state.*
@@ -59,7 +61,11 @@ Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the curre
 
 *This isolated AppKit example shows the response when macOS returns denied. The button remains available to retry.*
 
-On one robot Mac, **Set Up Voice Input** immediately returned denied and the Speech Recognition list was empty. Support confirmed that macOS could not read a saved **Allow** decision for Cerebro. If support confirms the same failure on your Mac, save your work, sign out of macOS and sign back in. Reopen **Cerebro** from **Applications** and select **Set Up Voice Input**. This recovery step still needs verification on the affected Mac.
+On one robot Mac, **Set Up Voice Input** immediately returned denied and the Speech Recognition list was empty. Support confirmed that macOS could not read a saved **Allow** decision for Cerebro. After the operator signed out of macOS and signed back in, **Cerebro** reappeared in **System Settings → Privacy & Security → Speech Recognition** with its existing switch on. After **Set Up Voice Input** was selected in the installed development build, Copilot displayed **Ready for “Hey Rob.”** Three live checks confirmed that the on-device recognizer was available and its active speech request was receiving fresh microphone audio. If support confirms the same failure on your Mac, save your work, sign out and sign back in, then check for the **Cerebro** switch. Reopen **Cerebro** from **Applications** and select **Set Up Voice Input**.
+
+![The macOS Speech Recognition list contains a Cerebro row with its switch on.](images/chatgpt-copilot/speech-access-after-login.jpg)
+
+*The Cerebro switch was on after the operator signed back in on December 10, 2026. This crop comes from System Settings on the robot Mac.*
 
 ## 2. Wake ROB and keep talking
 

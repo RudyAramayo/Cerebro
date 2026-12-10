@@ -1790,12 +1790,14 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
     private let replySender: ROBMessagesReplySending
     private let administratorCommandExecutor: ROBMessagesAdministratorCommandExecuting
     private let aiResponder: ROBMessagesAIResponder
-    private let automationPermissionCheck: (_ askUserIfNeeded: Bool) -> String?
+    private let automationPermissionCheck: @Sendable (_ askUserIfNeeded: Bool) -> String?
     private let replyAuthorizationGate = ROBMessagesReplyAuthorizationGate()
     private let workerQueue = DispatchQueue(label: "com.orbitusrobotics.Cerebro.MessagesBridge")
     private var configuration: ROBMessagesBridgeConfiguration
     private var pollTimer: Timer?
     private var pollInFlight = false
+    private var automationCheckInFlight = false
+    private var requestedAutomationGeneration: UInt64?
     private var generation: UInt64 = 0
     private var cursor: Int64?
     private var recentGUIDs: [String]
@@ -1839,7 +1841,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
         administratorCommandExecutor: ROBMessagesAdministratorCommandExecuting =
             ROBMessagesZshAdministratorCommandExecutor(),
         aiResponder: ROBMessagesAIResponder,
-        automationPermissionCheck: @escaping (_ askUserIfNeeded: Bool) -> String? = {
+        automationPermissionCheck: @escaping @Sendable (_ askUserIfNeeded: Bool) -> String? = {
             askUserIfNeeded in
             ROBAppleEventAutomationPermission.errorDescription(
                 bundleIdentifier: "com.apple.MobileSMS",
@@ -2010,6 +2012,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
     public func stop() {
         guard hasStarted else { return }
         hasStarted = false
+        requestedAutomationGeneration = nil
         generation &+= 1
         hasRequestedFullDiskAccessPermission = false
         hasOpenedFullDiskAccessSettings = false
@@ -2035,14 +2038,31 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
         applyCurrentConfiguration()
     }
 
-    private func checkMessagesAutomationPermission() -> Bool {
-        if let automationError = automationPermissionCheck(false) {
-            state = "Automation permission required"
-            detail = "Messages automation: \(automationError)"
-            publishStatus()
-            return false
+    private func checkMessagesAutomationPermission() {
+        guard !automationCheckInFlight, let checkingGeneration = requestedAutomationGeneration else { return }
+        automationCheckInFlight = true
+        let automationPermissionCheck = self.automationPermissionCheck
+        // Apple Events can wait indefinitely for the target application after login.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let error = automationPermissionCheck(false)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.automationCheckInFlight = false
+                guard self.requestedAutomationGeneration == checkingGeneration else {
+                    // Coalesce reloads while the system is checking. A stop or disable clears the request.
+                    self.checkMessagesAutomationPermission()
+                    return
+                }
+                self.requestedAutomationGeneration = nil
+                if let error {
+                    self.state = "Automation permission required"
+                    self.detail = "Messages automation: \(error)"
+                    self.publishStatus()
+                    return
+                }
+                self.startPollingAfterAutomationCheck(generation: checkingGeneration)
+            }
         }
-        return true
     }
 
     private func openSystemSettings(forPrivacySection section: String) -> Bool {
@@ -2312,6 +2332,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
     }
 
     private func applyCurrentConfiguration() {
+        requestedAutomationGeneration = nil
         generation &+= 1
         let previousConfiguration = configuration
         let updatedConfiguration = Self.loadConfiguration()
@@ -2350,18 +2371,6 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
         recentSubmissionDates.removeAll()
         aiResponder.shutdown()
 
-        let hasAuthorizedConfiguration = hasStarted &&
-            configuration.enabled &&
-            !configuration.receivingAccount.isEmpty &&
-            (configuration.allowAllSenders ||
-                !configuration.allowedSenders.isEmpty ||
-                !ROBMessagesAdministratorPolicy.senderHandles.isEmpty)
-        replyAuthorizationGate.update(
-            generation: generation,
-            configuration: configuration,
-            isActive: hasAuthorizedConfiguration
-        )
-
         guard configuration.enabled else {
             hasRequestedFullDiskAccessPermission = false
             hasOpenedFullDiskAccessSettings = false
@@ -2384,10 +2393,17 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
             publishStatus()
             return
         }
-        guard checkMessagesAutomationPermission() else {
-            return
-        }
+        requestedAutomationGeneration = generation
+        state = "Checking Messages Automation"
+        detail = "Checking access to Messages."
+        publishStatus()
+        checkMessagesAutomationPermission()
+    }
+
+    private func startPollingAfterAutomationCheck(generation checkedGeneration: UInt64) {
+        replyAuthorizationGate.update(generation: generation, configuration: configuration, isActive: true)
         requestFullDiskAccessPermissionIfNeeded()
+        guard generation == checkedGeneration else { return }
 
         state = "starting"
         detail = "Checking read-only Messages inbox access."
@@ -2404,7 +2420,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
     }
 
     private func pollInbox() {
-        guard hasStarted, configuration.enabled, !pollInFlight else { return }
+        guard hasStarted, configuration.enabled, pollTimer != nil, !pollInFlight else { return }
         pollInFlight = true
         let requestGeneration = generation
         let currentCursor = cursor

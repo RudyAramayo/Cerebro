@@ -37,8 +37,12 @@ until an operator configures it locally.
    **Export…** for a plaintext JSON copy or **Clear…** to permanently remove
    the stored transactions.
 
-Bridge startup also performs a non-prompting Automation check and refuses to
-enter Listening when Cerebro is not currently authorized to control Messages.
+At launch, an enabled bridge checks permission to control Messages in the
+background. The check does not open a permission prompt. While it is pending,
+**Window → ChatGPT Copilot** remains available for typed commands and
+**Set Up Voice Input**. The bridge waits for its Automation and inbox access
+checks before entering **Listening**. To request Messages access, use
+**Request Messages Automation Access** in Cerebro’s Messages settings.
 
 The first successful start records the current Messages database high-water
 mark. It does not replay or answer existing conversation history.
@@ -201,7 +205,7 @@ shape. Non-image attachments and rich app-message payloads are never decoded.
 The Services card reports only state, counts, and event age. It does not expose
 message bodies, sender handles, account addresses, or provider error payloads.
 Expected states include Disabled, Configuration Required, Full Disk Access
-Required, Starting, Listening, Processing, Rate Limited, Automation Permission
+Required, Checking Messages Automation, Starting, Listening, Processing, Rate Limited, Automation Permission
 Required, AI Unavailable, Transcript Archive Error, and Error.
 
 If the card remains unavailable:
