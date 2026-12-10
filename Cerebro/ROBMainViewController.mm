@@ -4386,7 +4386,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         if (!self.speechBox.isSpeaking && !self.copilotVoiceInteractionID && ![self localPowerHasActiveMotion]) {
             NSString *ready = ROBCreditAutonomy.shared.active ? @"Cerebro is ready. Checking the camera for the scheduled task." :
                 @"Cerebro is ready. Choose a credit percentage in ChatGPT Copilot, or say Hey Rob to talk.";
-            [self.speechBox sayCopilotReadback:ready completion:nil];
+            [self.speechBox sayCopilotReadback:ROBAstraCopilotWindow.speechPermissionNotice ?: ready completion:nil];
         }
     });
 }

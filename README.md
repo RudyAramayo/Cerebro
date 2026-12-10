@@ -2,7 +2,7 @@
 
 ## ChatGPT Copilot
 
-The December 10 development build opens **ChatGPT Copilot** on launch. Under **Autonomous camera**, enter a percentage of remaining Codex credits and choose **Start now** or **Start next launch**. Astra Ultra can observe, ask questions and propose supported native actions for the task. Usage settles between turns, so the final turn can exceed the threshold. See the [illustrated autonomous camera guide](docs/chatgpt-copilot.md#start-an-autonomous-camera-session).
+The December 10 development build opens **ChatGPT Copilot** on launch. Under **Autonomous camera**, enter a percentage of remaining Codex credits and choose **Start now** or **Start next launch**. Astra Ultra can observe, ask questions and propose supported native actions for the task. Usage settles between turns, so the final turn can exceed the threshold. Copilot shows the macOS permission needed if voice input is off. See the [illustrated autonomous camera guide](docs/chatgpt-copilot.md#start-an-autonomous-camera-session).
 
 The development build sends operator commands to GPT-6.2 Astra through a local Codex installation signed in with ChatGPT. Say **“Hey Rob”**, listen for **“Listening,”** and give your request. You can also say **“Hey Rob, turn your head around as far as you can”** in one sentence. Continue without repeating the wake phrase until you say **“stop listening”** or the conversation has been idle for 45 seconds. **Window → ChatGPT Copilot** shows the voice state and accepts typed requests.
 

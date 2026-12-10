@@ -1,4 +1,5 @@
 import AppKit
+import Speech
 
 @MainActor
 final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
@@ -40,6 +41,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
             panel.aiOwner = ai
             current = panel
         }
+        current?.updateVoiceStatus()
         current?.showWindow(nil)
         current?.window?.makeKeyAndOrderFront(nil)
         current?.focusCommand()
@@ -86,14 +88,26 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
             name: Notification.Name("ROBAstraCopilotNativeReceipt"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateVoiceStatus), name: .init("ROBCopilotVoiceStatusChanged"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateCreditStatus), name: ROBCreditAutonomy.changed, object: allocation)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateVoiceStatus), name: NSApplication.didBecomeActiveNotification, object: nil)
         updateCreditStatus()
+        updateVoiceStatus()
         window.center()
     }
 
     required init?(coder: NSCoder) { nil }
 
+    @objc static var speechPermissionNotice: String? {
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .denied: return "Voice input is off. Enable Cerebro in System Settings → Privacy & Security → Speech Recognition. You can type in Command."
+        case .restricted: return "macOS restricts Speech Recognition for Cerebro. You can type in Command."
+        case .notDetermined: return "Allow Cerebro to use Speech Recognition when macOS asks. You can type in Command."
+        case .authorized: return nil
+        @unknown default: return "Speech Recognition authorization is unavailable. You can type in Command."
+        }
+    }
+
     @objc private func updateVoiceStatus() {
-        voiceStatus.stringValue = ROBCopilotMotionReview.currentStatus
+        voiceStatus.stringValue = Self.speechPermissionNotice ?? ROBCopilotMotionReview.currentStatus
     }
 
     @objc private func applyAllocation(_ sender: NSButton) {
