@@ -10,6 +10,7 @@
 #import <AppKit/AppKit.h>
 #import <Cocoa/Cocoa.h>
 #import <AVFoundation/AVFoundation.h>
+#import <Speech/SFSpeechRecognizer.h>
 
 FOUNDATION_EXPORT NSString * _Nonnull const ROBEnglishVoiceIdentifierDefaultsKey;
 FOUNDATION_EXPORT NSString * _Nonnull const ROBJapaneseVoiceIdentifierDefaultsKey;
@@ -97,6 +98,9 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 - (void) stopIt:(id)sender;
 - (void) setOutputLanguage:(NSString *)language;
 - (void) startRecognizer;
+/// Checks Apple's permission from Cerebro and starts the local listener if allowed.
+- (void)requestLocalVoiceInputAuthorization:(void (^ _Nullable)(SFSpeechRecognizerAuthorizationStatus))completion
+    NS_SWIFT_NAME(requestLocalVoiceInputAuthorization(_:));
 - (void) reloadVoicePreferences;
 - (void) shutdown;
 

@@ -2248,7 +2248,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (void)showAstraCopilot:(NSNotification *)notification
 {
-    [ROBAstraCopilotWindow showFor:self.robAI];
+    [ROBAstraCopilotWindow showFor:self.robAI speechBox:self.speechBox];
 }
 
 - (void)copilotStopRequested:(NSNotification *)notification
@@ -4382,7 +4382,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         [[self.tastsWindowController window] makeKeyAndOrderFront:nil];
         if (self.runtimeIsShuttingDown) return;
         [ROBCreditAutonomy.shared launch];
-        [ROBAstraCopilotWindow showFor:self.robAI];
+        [ROBAstraCopilotWindow showFor:self.robAI speechBox:self.speechBox];
         if (!self.speechBox.isSpeaking && !self.copilotVoiceInteractionID && ![self localPowerHasActiveMotion]) {
             NSString *ready = ROBCreditAutonomy.shared.active ? @"Cerebro is ready. Checking the camera for the scheduled task." :
                 @"Cerebro is ready. Choose a credit percentage in ChatGPT Copilot, or say Hey Rob to talk.";

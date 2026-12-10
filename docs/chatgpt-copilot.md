@@ -44,6 +44,23 @@ Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the curre
 
 *The Settings tab verifies the filming group and opens the Copilot window. The example group is synthetic.*
 
+## Set up voice input on this Mac
+
+1. Open **Window → ChatGPT Copilot**. Under **Voice commands**, select **Set Up Voice Input**. Start here if Cerebro is missing from the Speech Recognition list in System Settings.
+
+![The Voice commands section in ChatGPT Copilot includes the Set Up Voice Input button for requesting speech access.](images/chatgpt-copilot/speech-permission.webp)
+
+*Select Set Up Voice Input in Cerebro. This capture shows the native development panel with a simulated permission state.*
+
+2. If macOS asks whether Cerebro may use speech recognition, approve the request to enable spoken commands. Return to Copilot and say **“Hey Rob.”** Cerebro answers **“Listening”** when it hears the wake phrase.
+3. If macOS declines the request, open **System Settings → Privacy & Security → Speech Recognition**. If there is a **Cerebro** switch, turn it on and return to Copilot. If Cerebro is missing, reopen **Cerebro** from **Applications** and choose **Set Up Voice Input** again. If the request still fails, record the message under **Voice commands** for support. A restriction may require help from the Mac’s administrator. The **Command** field accepts typed requests while speech input is unavailable.
+
+![After a simulated denial, Voice commands displays the macOS Speech Recognition settings path and the steps for a missing Cerebro entry.](images/chatgpt-copilot/speech-request-result.webp)
+
+*This isolated AppKit example shows the response when macOS returns denied. The button remains available to retry.*
+
+On one robot Mac, **Set Up Voice Input** immediately returned denied and the Speech Recognition list was empty. Support confirmed that macOS could not read a saved **Allow** decision for Cerebro. If support confirms the same failure on your Mac, save your work, sign out of macOS and sign back in. Reopen **Cerebro** from **Applications** and select **Set Up Voice Input**. This recovery step still needs verification on the affected Mac.
+
 ## 2. Wake ROB and keep talking
 
 1. Say **“Hey Rob.”** When Cerebro answers **“Listening,”** give a request such as **“Turn your head around as far as you can.”** A request can also follow “Hey Rob” in the same sentence. A bare wake opens the microphone immediately. Head attention can begin with your next request.
@@ -58,13 +75,7 @@ Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the curre
 
 *After the conversation closes, say “Hey Rob” to start the next one.*
 
-If **Voice commands** reports **“Voice input is off,”** open **System Settings → Privacy & Security → Speech Recognition** and enable **Cerebro**. Return to Copilot and allow the on-device recognizer to start. If macOS reports a restriction, the Mac’s administrator can check it. The **Command** field accepts typed input while voice is unavailable. Spoken motion approvals require a working recognizer.
-
-![The Voice commands area identifies the denied Speech Recognition permission and directs the operator to the Cerebro switch in System Settings.](images/chatgpt-copilot/speech-permission.webp)
-
-*The native AppKit panel reproduces the permission status observed in the installed December 10 development build.*
-
-If **Voice commands** shows **Waiting for local microphone input**, check the selected microphone and its input level in **System Settings → Sound → Input**. Allow Cerebro in **System Settings → Privacy & Security → Microphone** and **Speech Recognition**, then say **“Hey Rob”** again. Apple recognizes speech on the Mac. Conversation requests go to the ChatGPT account used by Codex. Cerebro handles wake, stop and power commands locally. Nearby voices can be heard during an open conversation. For actions that require approval, Cerebro accepts a fresh final microphone transcript containing the spoken challenge. It does not authenticate the speaker.
+If **Voice commands** shows **Waiting for local microphone input**, check the selected microphone and its input level in **System Settings → Sound → Input**. Check **System Settings → Privacy & Security → Microphone** for microphone access. For speech access, follow **Set up voice input on this Mac** above. Then say **“Hey Rob”** again. Apple recognizes speech on the Mac. Conversation requests go to the ChatGPT account used by Codex. Cerebro handles wake, stop and power commands locally. Nearby voices can be heard during an open conversation. For actions that require approval, Cerebro accepts a fresh final microphone transcript containing the spoken challenge. It does not authenticate the speaker.
 
 ![The synthetic microphone recovery state shows Waiting for local microphone input in the Voice commands area.](images/chatgpt-copilot/microphone.webp)
 

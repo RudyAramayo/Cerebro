@@ -33,12 +33,20 @@ fixture = r'''
 #import <dlfcn.h>
 
 #import <Speech/SFSpeechRecognizer.h>
+typedef void (^VoicePermissionReply)(SFSpeechRecognizerAuthorizationStatus);
+static VoicePermissionReply pendingPermission;
+static NSUInteger permissionCalls;
 static SFSpeechRecognizerAuthorizationStatus authorization = SFSpeechRecognizerAuthorizationStatusAuthorized;
 @interface FixtureSpeechProvider:NSObject
 + (SFSpeechRecognizerAuthorizationStatus)authorizationStatus;
++ (void)requestAuthorization:(VoicePermissionReply)reply;
 @end
 @implementation FixtureSpeechProvider
 + (SFSpeechRecognizerAuthorizationStatus)authorizationStatus { return authorization; }
++ (void)requestAuthorization:(VoicePermissionReply)reply {
+    permissionCalls++;
+    pendingPermission=[reply copy];
+}
 @end
 @interface FakeEngine:NSObject
 @property BOOL isRunning;
@@ -55,6 +63,8 @@ static SFSpeechRecognizerAuthorizationStatus authorization = SFSpeechRecognizerA
 @property BOOL isShuttingDown, hologramRecordingOwnsMicrophone, localRecognitionUnavailable;
 @property BOOL recognizerStartInProgress, recognizerRestartScheduled, assistantStatusInputSuppressed, copilotSpeechStopOnly;
 @property BOOL microphoneTapInstalled, currentRequestFed;
+@property BOOL speechAuthorizationInFlight, requestedInitialSpeechAuthorization;
+@property (copy) VoicePermissionReply voiceSetupCompletion;
 @property NSUInteger inputRepairAttempts, speechTears, audioTears, starts;
 @property NSTimeInterval lastCaptureBufferUptime, inputUnhealthySince, nextInputRepairUptime;
 @property (strong) NSObject *speechRequest;
@@ -75,6 +85,7 @@ static SFSpeechRecognizerAuthorizationStatus authorization = SFSpeechRecognizerA
 - (void)teardownAudioCapture { self.audioTears++; self.microphoneTapInstalled=NO; self.lastCaptureBufferUptime=0; }
 - (void)startRecognizer { self.starts++; self.speechRequest=[NSObject new]; }
 __WATCHDOG__
+__SETUP__
 @end
 
 @interface FixtureTorso:NSObject
@@ -129,14 +140,45 @@ int main(int argc, char **argv) { @autoreleasepool {
         Class torso = NSClassFromString(@"Cerebro.ROBTorsoControlCenter") ?: NSClassFromString(@"ROBTorsoControlCenter");
         useImplementation(class_getClassMethod([FixtureSpeechProvider class], @selector(authorizationStatus)),
             class_getClassMethod(NSClassFromString(@"SFSpeechRecognizer"), @selector(authorizationStatus)), YES);
+        useImplementation(class_getClassMethod([FixtureSpeechProvider class], @selector(requestAuthorization:)),
+            class_getClassMethod(NSClassFromString(@"SFSpeechRecognizer"), @selector(requestAuthorization:)), YES);
+        useImplementation(class_getInstanceMethod([Box class], @selector(requestLocalVoiceInputAuthorization:)),
+            class_getInstanceMethod(speech, @selector(requestLocalVoiceInputAuthorization:)), NO);
         useImplementation(class_getClassMethod([FixtureTorso class], @selector(shared)),
             class_getClassMethod(torso, @selector(shared)), YES);
-        // All receivers are inert. Only replace the two fixture entry points with the shipping IMPs.
+        // Run the shipping methods on inert receivers.
         useImplementation(class_getInstanceMethod([Box class], @selector(checkInputHealthAtUptime:)),
             class_getInstanceMethod(speech, @selector(checkInputHealthAtUptime:)), NO);
         useImplementation(class_getInstanceMethod([Main class], @selector(localMicrophoneInputWasInterrupted)),
             class_getInstanceMethod(main, @selector(localMicrophoneInputWasInterrupted)), NO);
     }
+    Box *setup=[Box new];
+    authorization=SFSpeechRecognizerAuthorizationStatusNotDetermined;
+    __block NSUInteger replies=0;
+    __block SFSpeechRecognizerAuthorizationStatus reported=authorization;
+    VoicePermissionReply userSetup = ^(SFSpeechRecognizerAuthorizationStatus result) {
+        replies++;
+        reported=result;
+    };
+    [setup requestLocalVoiceInputAuthorization:nil]; // Automatic first request.
+    [setup requestLocalVoiceInputAuthorization:userSetup]; // Button while sheet is open.
+    check(permissionCalls==1 && !setup.starts && !replies, @"Two requests opened during one system decision");
+    for (NSNumber *status in @[@(SFSpeechRecognizerAuthorizationStatusDenied),
+                               @(SFSpeechRecognizerAuthorizationStatusRestricted),
+                               @(SFSpeechRecognizerAuthorizationStatusAuthorized)]) {
+        if (replies) [setup requestLocalVoiceInputAuthorization:userSetup];
+        authorization=status.integerValue;
+        NSUInteger before=replies;
+        check(pendingPermission != nil, @"Explicit check did not reach Speech authorization");
+        pendingPermission(authorization);
+        pendingPermission=nil;
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        check(replies==before+1 && reported==authorization && !setup.speechAuthorizationInFlight,
+              @"The setup control did not receive the system decision");
+        check(setup.starts==(authorization==SFSpeechRecognizerAuthorizationStatusAuthorized ? 1 : 0),
+              @"Local listening started without authorization or failed to resume");
+    }
+    check(permissionCalls==3, @"Permission request count is incorrect");
     Box *quiet=[Box new]; quiet.currentRequestFed=YES;
     for (int i=1;i<=90;i++) tick(quiet,i,YES);
     check(quiet.starts==0,@"Silence producing PCM restarted healthy speech");
@@ -189,6 +231,8 @@ int main(int argc, char **argv) { @autoreleasepool {
 } }
 '''
 fixture = fixture.replace("__WATCHDOG__", method(speech, "- (void)checkInputHealthAtUptime:(NSTimeInterval)now")
+                          .replace("[SFSpeechRecognizer ", "[FixtureSpeechProvider "))
+fixture = fixture.replace("__SETUP__", method(speech, "- (void)requestLocalVoiceInputAuthorization:(void (^)(SFSpeechRecognizerAuthorizationStatus))completion")
                           .replace("[SFSpeechRecognizer ", "[FixtureSpeechProvider "))
 fixture = fixture.replace("__INTERRUPT__", method(controller, "- (void)localMicrophoneInputWasInterrupted")
                           .replace("[ROBTorsoControlCenter ", "[FixtureTorso "))

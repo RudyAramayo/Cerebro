@@ -5,6 +5,8 @@ import Speech
 final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
     typealias Send = (String, Bool, @escaping (String) -> Void) -> Void
 
+    typealias RequestVoiceInput = (@escaping (SFSpeechRecognizerAuthorizationStatus) -> Void) -> Void
+
     private static var current: ROBAstraCopilotWindow?
     private weak var aiOwner: ROBAI?
     private let send: Send
@@ -16,6 +18,12 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
     private let includeCamera = NSButton(checkboxWithTitle: "Include Front Camera", target: nil, action: nil)
     private let submit = NSButton(title: "Send to Astra", target: nil, action: nil)
     private let interrupt = NSButton(title: "Stop Turn", target: nil, action: nil)
+    private let setUpVoice = NSButton(title: "Set Up Voice Input", target: nil, action: nil)
+    private let authorizationStatus: () -> SFSpeechRecognizerAuthorizationStatus
+    private let requestVoiceInput: RequestVoiceInput?
+    private var checkingVoiceAccess = false
+    private var checkedVoiceAccess = false
+    private var lastVoiceAuthorization: SFSpeechRecognizerAuthorizationStatus?
     private let voiceStatus = NSTextField(wrappingLabelWithString: ROBCopilotMotionReview.currentStatus)
     private let status = NSTextField(wrappingLabelWithString: "Ready for a command.")
     private let allocation: ROBCreditAutonomy
@@ -27,11 +35,14 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
     private let creditStatus = NSTextField(wrappingLabelWithString: "")
     private var pending: UUID?
 
-    @objc(showFor:)
-    static func show(for ai: ROBAI) {
+    @objc(showFor:speechBox:)
+    static func show(for ai: ROBAI, speechBox: ROBSpeechBox) {
         if current?.aiOwner !== ai {
             current?.cancel()
-            let panel = ROBAstraCopilotWindow(send: { [weak ai] text, camera, reply in
+            let panel = ROBAstraCopilotWindow(requestVoiceInput: { [weak speechBox] reply in
+                guard let speechBox else { reply(SFSpeechRecognizer.authorizationStatus()); return }
+                speechBox.requestLocalVoiceInputAuthorization(reply)
+            }, send: { [weak ai] text, camera, reply in
                 guard let ai else { reply("Cerebro disconnected. Reopen ChatGPT Copilot."); return }
                 ai.sendCopilotText(text, includeFrontCamera: camera, completion: reply)
             }, cancel: { [weak ai] in ai?.cancelCopilot() }, stopRobot: {
@@ -70,7 +81,11 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         return components.url
     }
 
-    init(allocation: ROBCreditAutonomy = .shared, send: @escaping Send, cancel: @escaping () -> Void, stopRobot: @escaping () -> Void, openDesktop: @escaping (String, @escaping (Bool) -> Void) -> Void) {
+    init(allocation: ROBCreditAutonomy = .shared,
+         authorizationStatus: @escaping () -> SFSpeechRecognizerAuthorizationStatus = SFSpeechRecognizer.authorizationStatus,
+         requestVoiceInput: RequestVoiceInput? = nil, send: @escaping Send, cancel: @escaping () -> Void, stopRobot: @escaping () -> Void, openDesktop: @escaping (String, @escaping (Bool) -> Void) -> Void) {
+        self.authorizationStatus = authorizationStatus
+        self.requestVoiceInput = requestVoiceInput
         self.allocation = allocation
         self.send = send
         self.cancel = cancel
@@ -88,7 +103,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
             name: Notification.Name("ROBAstraCopilotNativeReceipt"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateVoiceStatus), name: .init("ROBCopilotVoiceStatusChanged"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateCreditStatus), name: ROBCreditAutonomy.changed, object: allocation)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateVoiceStatus), name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(returnedToApp), name: NSApplication.didBecomeActiveNotification, object: nil)
         updateCreditStatus()
         updateVoiceStatus()
         window.center()
@@ -97,17 +112,55 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
     required init?(coder: NSCoder) { nil }
 
     @objc static var speechPermissionNotice: String? {
-        switch SFSpeechRecognizer.authorizationStatus() {
-        case .denied: return "Voice input is off. Enable Cerebro in System Settings → Privacy & Security → Speech Recognition. You can type in Command."
-        case .restricted: return "macOS restricts Speech Recognition for Cerebro. You can type in Command."
-        case .notDetermined: return "Allow Cerebro to use Speech Recognition when macOS asks. You can type in Command."
+        permissionNotice(SFSpeechRecognizer.authorizationStatus(), afterRequest: false)
+    }
+
+    private static func permissionNotice(_ permission: SFSpeechRecognizerAuthorizationStatus, afterRequest: Bool) -> String? {
+        switch permission {
+        case .denied where afterRequest:
+            return "macOS denied speech access. Check System Settings → Privacy & Security → Speech Recognition. If Cerebro is missing, reopen the signed app from Applications and try Set Up Voice Input again. You can type in Command."
+        case .denied, .notDetermined:
+            return "Choose Set Up Voice Input to request Speech Recognition from Cerebro. You can type in Command."
+        case .restricted:
+            return "macOS restricts Speech Recognition for Cerebro. Check with your Mac administrator. You can type in Command."
         case .authorized: return nil
         @unknown default: return "Speech Recognition authorization is unavailable. You can type in Command."
         }
     }
 
+    @objc private func setUpVoiceInput() {
+        guard !checkingVoiceAccess, let requestVoiceInput else { return }
+        checkingVoiceAccess = true
+        updateVoiceStatus()
+        requestVoiceInput { [weak self] result in
+            guard let self else { return }
+            self.checkingVoiceAccess = false
+            self.checkedVoiceAccess = true
+            self.displayVoiceStatus(result)
+        }
+    }
+
+    @objc private func returnedToApp() {
+        // Settings may have granted access while the recognizer was stopped.
+        if let previous = lastVoiceAuthorization, previous != .authorized, authorizationStatus() == .authorized {
+            setUpVoiceInput()
+        } else {
+            updateVoiceStatus()
+        }
+    }
+
     @objc private func updateVoiceStatus() {
-        voiceStatus.stringValue = Self.speechPermissionNotice ?? ROBCopilotMotionReview.currentStatus
+        displayVoiceStatus(authorizationStatus())
+    }
+
+    private func displayVoiceStatus(_ permission: SFSpeechRecognizerAuthorizationStatus) {
+        lastVoiceAuthorization = permission
+        setUpVoice.isEnabled = requestVoiceInput != nil && !checkingVoiceAccess && permission != .restricted
+        if checkingVoiceAccess {
+            voiceStatus.stringValue = "Waiting for macOS to report Speech Recognition access…"
+        } else {
+            voiceStatus.stringValue = Self.permissionNotice(permission, afterRequest: checkedVoiceAccess) ?? ROBCopilotMotionReview.currentStatus
+        }
     }
 
     @objc private func applyAllocation(_ sender: NSButton) {
@@ -160,6 +213,10 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         actions.spacing = 8
         let voiceLabel = NSTextField(labelWithString: "Voice commands")
         voiceLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        setUpVoice.target = self
+        setUpVoice.action = #selector(setUpVoiceInput)
+        let voiceControls = NSStackView(views: [voiceLabel, setUpVoice])
+        voiceControls.spacing = 10
         voiceStatus.maximumNumberOfLines = 4
         voiceStatus.lineBreakMode = .byWordWrapping
         voiceStatus.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -181,7 +238,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         let disclosure = NSTextField(wrappingLabelWithString: "Shares fresh front-camera stills with Astra Ultra. Usage is checked between turns. The last turn can exceed the selected percentage.")
         disclosure.textColor = .secondaryLabelColor
         creditStatus.setAccessibilityLabel("Autonomous camera status")
-        let stack = NSStackView(views: [title, introduction, autonomyTitle, disclosure, taskField, controls, creditStatus, voiceLabel, voiceStatus, history, commandLabel, input, includeCamera, actions, status])
+        let stack = NSStackView(views: [title, introduction, autonomyTitle, disclosure, taskField, controls, creditStatus, voiceControls, voiceStatus, history, commandLabel, input, includeCamera, actions, status])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10

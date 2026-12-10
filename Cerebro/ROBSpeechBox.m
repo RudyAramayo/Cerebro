@@ -198,6 +198,9 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 @property (readwrite, copy) NSString *currentOutputLanguage;
 @property (nonatomic, assign) BOOL microphoneTapInstalled;
 @property (nonatomic, assign) BOOL recognizerStartInProgress;
+@property (nonatomic, assign) BOOL speechAuthorizationInFlight;
+@property (nonatomic, assign) BOOL requestedInitialSpeechAuthorization;
+@property (nonatomic, copy) void (^voiceSetupCompletion)(SFSpeechRecognizerAuthorizationStatus);
 @property (nonatomic, assign) BOOL recognizerRestartScheduled;
 @property (nonatomic, assign) BOOL localRecognitionUnavailable;
 @property (nonatomic, assign) BOOL speechQueueCancellationInProgress;
@@ -791,26 +794,38 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     }
 
     NSLog(@"Attempting to start Apple Speech recognizer");
-    self.recognizerStartInProgress = YES;
     SFSpeechRecognizerAuthorizationStatus status = [SFSpeechRecognizer authorizationStatus];
     if (status == SFSpeechRecognizerAuthorizationStatusAuthorized) {
+        self.recognizerStartInProgress = YES;
         [self beginRecognitionSession];
-        return;
+    } else if (status == SFSpeechRecognizerAuthorizationStatusNotDetermined && !self.requestedInitialSpeechAuthorization) {
+        [self requestLocalVoiceInputAuthorization:nil];
     }
-    if (status != SFSpeechRecognizerAuthorizationStatusNotDetermined) {
-        self.recognizerStartInProgress = NO;
-        NSLog(@"Speech recognition is not authorized");
-        return;
-    }
+}
 
+- (void)requestLocalVoiceInputAuthorization:(void (^)(SFSpeechRecognizerAuthorizationStatus))completion
+{
+    NSAssert(NSThread.isMainThread, @"Request voice input from the main thread");
+    if (self.isShuttingDown) {
+        if (completion) completion([SFSpeechRecognizer authorizationStatus]);
+        return;
+    }
+    // A button press can arrive while the initial system sheet is still open.
+    if (completion) self.voiceSetupCompletion = completion;
+    if (self.speechAuthorizationInFlight) return;
+    self.speechAuthorizationInFlight = YES;
+    self.requestedInitialSpeechAuthorization = YES;
     [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus authorizationStatus) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            self.speechAuthorizationInFlight = NO;
+            void (^reply)(SFSpeechRecognizerAuthorizationStatus) = self.voiceSetupCompletion;
+            self.voiceSetupCompletion = nil;
             if (authorizationStatus == SFSpeechRecognizerAuthorizationStatusAuthorized && !self.isShuttingDown) {
-                [self beginRecognitionSession];
-            } else {
-                self.recognizerStartInProgress = NO;
-                NSLog(@"Speech recognition authorization was not granted");
+                // An explicit retry can follow a Dictation change in System Settings.
+                if (reply) self.localRecognitionUnavailable = NO;
+                [self startRecognizer];
             }
+            if (reply) reply(authorizationStatus);
         });
     }];
 }
