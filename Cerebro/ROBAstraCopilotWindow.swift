@@ -17,6 +17,13 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
     private let interrupt = NSButton(title: "Stop Turn", target: nil, action: nil)
     private let voiceStatus = NSTextField(wrappingLabelWithString: ROBCopilotMotionReview.currentStatus)
     private let status = NSTextField(wrappingLabelWithString: "Ready for a command.")
+    private let allocation: ROBCreditAutonomy
+    private let percentField = NSTextField(string: "")
+    private let taskField = NSTextField(string: "")
+    private let startCamera = NSButton(title: "Start now", target: nil, action: nil)
+    private let queueCamera = NSButton(title: "Start next launch", target: nil, action: nil)
+    private let endCamera = NSButton(title: "End allocation", target: nil, action: nil)
+    private let creditStatus = NSTextField(wrappingLabelWithString: "")
     private var pending: UUID?
 
     @objc(showFor:)
@@ -61,22 +68,25 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         return components.url
     }
 
-    init(send: @escaping Send, cancel: @escaping () -> Void, stopRobot: @escaping () -> Void, openDesktop: @escaping (String, @escaping (Bool) -> Void) -> Void) {
+    init(allocation: ROBCreditAutonomy = .shared, send: @escaping Send, cancel: @escaping () -> Void, stopRobot: @escaping () -> Void, openDesktop: @escaping (String, @escaping (Bool) -> Void) -> Void) {
+        self.allocation = allocation
         self.send = send
         self.cancel = cancel
         self.stopRobot = stopRobot
         self.openDesktop = openDesktop
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 590),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 690, height: 760),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "ChatGPT Copilot"
-        window.minSize = NSSize(width: 585, height: 525)
+        window.minSize = NSSize(width: 650, height: 700)
         window.isReleasedWhenClosed = false
         buildInterface()
         NotificationCenter.default.addObserver(self, selector: #selector(receivedNativeReceipt(_:)),
             name: Notification.Name("ROBAstraCopilotNativeReceipt"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateVoiceStatus), name: .init("ROBCopilotVoiceStatusChanged"), object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateCreditStatus), name: ROBCreditAutonomy.changed, object: allocation)
+        updateCreditStatus()
         window.center()
     }
 
@@ -84,6 +94,27 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
 
     @objc private func updateVoiceStatus() {
         voiceStatus.stringValue = ROBCopilotMotionReview.currentStatus
+    }
+
+    @objc private func applyAllocation(_ sender: NSButton) {
+        allocation.configure(percent: Int(percentField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0,
+                             task: taskField.stringValue, nextLaunch: sender === queueCamera)
+    }
+
+    @objc private func endAllocation() {
+        let wasActive = allocation.active
+        allocation.stop("Allocation ended. Choose Start now or Start next launch to begin again.")
+        if wasActive { stopRobot() }
+    }
+
+    @objc private func updateCreditStatus() {
+        creditStatus.stringValue = allocation.status
+        let editable = !allocation.active && !allocation.queued
+        startCamera.isEnabled = editable
+        queueCamera.isEnabled = editable
+        percentField.isEnabled = editable
+        taskField.isEnabled = editable
+        endCamera.isEnabled = !editable
     }
 
     private func buildInterface() {
@@ -119,7 +150,24 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         voiceStatus.lineBreakMode = .byWordWrapping
         voiceStatus.setContentCompressionResistancePriority(.required, for: .vertical)
         voiceStatus.setAccessibilityLabel("Voice status")
-        let stack = NSStackView(views: [title, introduction, voiceLabel, voiceStatus, history, commandLabel, input, includeCamera, actions, status])
+        let autonomyTitle = NSTextField(labelWithString: "Autonomous camera")
+        autonomyTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        let budgetLabel = NSTextField(labelWithString: "% of remaining Codex credits")
+        percentField.placeholderString = "0"
+        percentField.stringValue = allocation.percent > 0 ? String(allocation.percent) : ""
+        percentField.setAccessibilityLabel("Percentage of remaining Codex credits")
+        percentField.widthAnchor.constraint(equalToConstant: 45).isActive = true
+        taskField.placeholderString = "Optional task • leave empty to observe and talk"
+        taskField.setAccessibilityLabel("Autonomous task")
+        taskField.stringValue = allocation.task
+        let controls = NSStackView(views: [percentField, budgetLabel, startCamera, queueCamera, endCamera])
+        for button in [startCamera, queueCamera] { button.target = self; button.action = #selector(applyAllocation(_:)) }
+        endCamera.target = self
+        endCamera.action = #selector(endAllocation)
+        let disclosure = NSTextField(wrappingLabelWithString: "Shares fresh front-camera stills with Astra Ultra. Usage is checked between turns. The last turn can exceed the selected percentage.")
+        disclosure.textColor = .secondaryLabelColor
+        creditStatus.setAccessibilityLabel("Autonomous camera status")
+        let stack = NSStackView(views: [title, introduction, autonomyTitle, disclosure, taskField, controls, creditStatus, voiceLabel, voiceStatus, history, commandLabel, input, includeCamera, actions, status])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -132,6 +180,9 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
+            taskField.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            disclosure.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            creditStatus.widthAnchor.constraint(equalTo: stack.widthAnchor),
             introduction.widthAnchor.constraint(equalTo: stack.widthAnchor),
             voiceStatus.widthAnchor.constraint(equalTo: stack.widthAnchor),
             history.widthAnchor.constraint(equalTo: stack.widthAnchor),

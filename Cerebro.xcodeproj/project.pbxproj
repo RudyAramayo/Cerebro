@@ -250,6 +250,7 @@
 		C0AF03012F50000100000001 /* ROBRealtimeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF02012F50000100000001 /* ROBRealtimeSession.swift */; };
 		C0AF03022F50000100000001 /* ROBRealtimePreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF02022F50000100000001 /* ROBRealtimePreferences.swift */; };
 		C0AF73022F50000100001003 /* ROBCopilotMotionReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF63022F50000100001003 /* ROBCopilotMotionReview.swift */; };
+		C0AF73022F50000100001039 /* ROBCreditAutonomy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF63022F50000100001039 /* ROBCreditAutonomy.swift */; };
 		C0AF73022F5F03A0000010A4 /* ROBCopilotHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF63022F5F03A0000010A4 /* ROBCopilotHistory.swift */; };
 		C0AF73022F5F03B7000010B1 /* ROBCopilotRoomAttention.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF63022F5F03B7000010B1 /* ROBCopilotRoomAttention.swift */; };
 		C0AF73022F5F03B7000011B2 /* ROBCameraPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0AF63022F5F03B7000011B2 /* ROBCameraPower.swift */; };
@@ -587,6 +588,7 @@
 		C0AF02012F50000100000001 /* ROBRealtimeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBRealtimeSession.swift; sourceTree = "<group>"; };
 		C0AF02022F50000100000001 /* ROBRealtimePreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBRealtimePreferences.swift; sourceTree = "<group>"; };
 		C0AF63022F50000100001003 /* ROBCopilotMotionReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBCopilotMotionReview.swift; sourceTree = "<group>"; };
+		C0AF63022F50000100001039 /* ROBCreditAutonomy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBCreditAutonomy.swift; sourceTree = "<group>"; };
 		C0AF63022F5F03A0000010A4 /* ROBCopilotHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBCopilotHistory.swift; sourceTree = "<group>"; };
 		C0AF63022F5F03B7000010B1 /* ROBCopilotRoomAttention.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBCopilotRoomAttention.swift; sourceTree = "<group>"; };
 		C0AF63022F5F03B7000011B2 /* ROBCameraPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBCameraPower.swift; sourceTree = "<group>"; };
@@ -878,6 +880,7 @@
 				C0AF02032F50000100000001 /* ROBOpenAIRealtimeProtocol.swift */,
 				C0AF02022F50000100000001 /* ROBRealtimePreferences.swift */,
 				C0AF63022F50000100001003 /* ROBCopilotMotionReview.swift */,
+				C0AF63022F50000100001039 /* ROBCreditAutonomy.swift */,
 				C0AF63022F5F03A0000010A4 /* ROBCopilotHistory.swift */,
 				C0AF63022F5F03B7000010B1 /* ROBCopilotRoomAttention.swift */,
 				C0AF63022F5F03B7000011B2 /* ROBCameraPower.swift */,
@@ -1302,6 +1305,7 @@
 				C0AF03032F50000100000001 /* ROBOpenAIRealtimeProtocol.swift in Sources */,
 				C0AF03022F50000100000001 /* ROBRealtimePreferences.swift in Sources */,
 				C0AF73022F50000100001003 /* ROBCopilotMotionReview.swift in Sources */,
+				C0AF73022F50000100001039 /* ROBCreditAutonomy.swift in Sources */,
 				C0AF73022F5F03A0000010A4 /* ROBCopilotHistory.swift in Sources */,
 				C0AF73022F5F03B7000010B1 /* ROBCopilotRoomAttention.swift in Sources */,
 				C0AF73022F5F03B7000011B2 /* ROBCameraPower.swift in Sources */,

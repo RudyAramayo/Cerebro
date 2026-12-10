@@ -2,6 +2,36 @@
 
 Address ROB by voice while Cerebro runs on the robot Mac. The Copilot window is optional. Astra receives your command in your own words, checks the robot’s capabilities and chooses a task or a movement that fits its current limits. The development build uses GPT-6.2 Astra through a local Codex installation signed in to ChatGPT. Gemini Live and OpenAI Realtime are disabled, including configurations migrated from earlier builds.
 
+## Start an autonomous camera session
+
+The December 10, 2026 development build opens **ChatGPT Copilot** at launch. Under **Autonomous camera**, Cerebro can take the first turn. It sends a recent front-camera still to GPT-6.2 Astra through the signed-in Codex account, speaks a short observation or question, and listens for a reply. The front camera works independently of the Insta360 and arms.
+
+1. **Choose the task and allocation.** In **% of remaining Codex credits**, enter a whole number from 1 to 100. A blank task tells Cerebro to observe and talk while stationary. Enter a task to let Astra propose supported native head, arm, gripper, torso or base operations. The existing motion readback, filming cue, hardware interlocks and Robot Stop apply. Select **Start now** to begin. Ordinary manually initiated Copilot conversations remain available without an autonomous allocation.
+
+![The native Autonomous camera controls show a task, a percentage field, Start now, Start next launch and End allocation.](images/chatgpt-copilot/credit-setup.webp)
+
+*Enter your own percentage. The 2% allocation and card task are synthetic examples in the native development panel.*
+
+2. **Schedule the next startup.** Choose **Start next launch** to reserve the task for one launch. The status confirms the schedule. **End allocation** cancels it. Cerebro consumes the schedule before connecting, so repeated launches cannot silently renew it.
+
+![The scheduled state disables the task and percentage fields and enables End allocation.](images/chatgpt-copilot/credit-queued.webp)
+
+*The confirmation appears after Start next launch. This isolated AppKit example uses a test preference domain.*
+
+3. **Follow a turn.** The first admitted turn fixes the allocation at the chosen percentage of the reported balance. Cerebro checks the remaining account balance before each turn and reads Codex’s estimated thread cost afterward. It stops when the threshold is reached or there is less left than the previous turn cost. Codex bills completed work in arrears, so a single turn can exceed the selected percentage. The limit applies to Cerebro’s autonomous session and its Copilot follow-ups. Other apps have their own usage.
+
+![The native meter displays estimated credits used, allocated credits and elapsed time from camera capture to the model’s final reply.](images/chatgpt-copilot/credit-meter.webp)
+
+*This example uses a synthetic receipt and timing. On the robot, frame-to-reply time includes model reasoning and any tool review within the turn. Speech playback follows.*
+
+4. **Respond or end the task.** Answer a spoken question during the listening window. Once the room is idle again, Cerebro checks for a changed local person count or view region and revisits a stable room at most once every 20 seconds. Each camera turn takes the newest available image, resizes it to at most 640 pixels on the long side, and allows one model turn in flight. Astra can stay quiet. **End allocation** ends the session and requests a hold. **Robot Stop** is available throughout.
+
+5. **Recover an incomplete session.** If Codex cannot report a positive numeric balance, check the account signed in to Codex. If it cannot attribute usage, inspect Codex usage before starting again. If the status says the camera is waiting, check the front-camera connection and configuration. For camera standby, say **“Rob, cameras on”** and then choose **Start now**. If another robot operation owns the camera or body, the status identifies the wait.
+
+![The native recovery state reports that Codex did not return a positive numeric credit balance.](images/chatgpt-copilot/credit-blocked.webp)
+
+*The missing-balance state is simulated. A failed balance check stops the allocation before a camera turn is submitted.*
+
 ## 1. Set up the robot Mac
 
 On the robot Mac, sign in to Codex with the ChatGPT account you intend to use. In Terminal, `codex login status` shows the current sign-in method. If sign-in is required, run `codex login` and complete the ChatGPT sign-in. The account must have access to Astra.

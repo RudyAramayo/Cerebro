@@ -1071,6 +1071,15 @@ final class CameraViewController: NSViewController {
     }
 
     private var armRoutineDemand = false
+    private var creditCameraDemand = false
+
+    @objc func setCreditCameraDemandActive(_ active: Bool) {
+        guard creditCameraDemand != active else { return }
+        creditCameraDemand = active
+        applyRecordingDemand()
+        reconcileCameraSession()
+    }
+
     private var localControlDemand = false
 
     @objc func setLocalControlDemandActive(_ active: Bool) {
@@ -1093,7 +1102,7 @@ final class CameraViewController: NSViewController {
         guard !ROBCameraPower.isStandby, let cameraManager else { return }
         let shouldRun = cameraViewIsVisible
             || armRoutineDemand
-            || localControlDemand
+            || creditCameraDemand || localControlDemand
             || automaticProcessingNeedsFrames
             || followVideoIsActive
             || bubbleVideoIsActive
@@ -1218,7 +1227,7 @@ final class CameraViewController: NSViewController {
         // Live conversation, following and arm motion share a small RGB-D
         // profile. Explicit footage resolution still has priority; freshness
         // gates may refuse motion if that recording configuration is too slow.
-        let realtime = armRoutineDemand || localControlDemand || geminiVideoIsActive || followVideoIsActive
+        let realtime = armRoutineDemand || creditCameraDemand || localControlDemand || geminiVideoIsActive || followVideoIsActive
         let taskResolution = armRoutineDemand && ROBArmRoutineVision.shared.fullHeightTaskObservationRequested
             ? "640x480" : "640x400"
         cameraManager?.setArmTaskCaptureConfiguration(resolution:demand.resolutionOverride ?? (realtime ? taskResolution : nil),

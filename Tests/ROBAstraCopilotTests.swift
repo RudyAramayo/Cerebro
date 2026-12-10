@@ -8,7 +8,7 @@ final class ROBLocalObservationStore {
     var ageMilliseconds = 0.0
     var afterSnapshot: (() -> Void)?
     static let jpeg = "/9j/Zml4dHVyZf/Z"
-    func snapshot(camera: String, includeDepth: Bool, maximumAge: Double,
+    func snapshot(camera: String, includeDepth: Bool, maximumAge: Double, maximumVisualEdge: Int? = nil,
                   completion: @escaping (Result<[String: Any], Error>) -> Void) {
         precondition(camera == "front" && !includeDepth && maximumAge == 1200)
         snapshots += 1
@@ -39,7 +39,7 @@ enum ROBAstraCopilotTests {
         for (key, value) in zip(CommandLine.arguments, CommandLine.arguments.dropFirst()) where key == "--disable" {
             features[value] = false
         }
-        let thread = UUID().uuidString
+        var thread = UUID().uuidString
         let mode = URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent
         var turn = ""
         var utterance = ""
@@ -60,12 +60,23 @@ enum ROBAstraCopilotTests {
             switch packet["method"] as? String {
             case "initialize": reply([:])
             case "account/read": reply(["account": ["type": mode == "api-key" ? "apiKey" : "chatgpt"], "userId": "synthetic"])
+            case "thread/unsubscribe":
+                precondition(mode == "credit" && args["threadId"] as? String == thread)
+                thread = UUID().uuidString
+                reply(["status": "unsubscribed"])
+            case "account/rateLimits/read":
+                precondition(mode == "credit" || mode == "unknown-balance")
+                let credits: Object = ["hasCredits": true, "unlimited": false, "balance": mode == "credit" ? "100" : "unknown"]
+                reply(["rateLimits": ["credits": credits]])
+            case "account/usage/read":
+                precondition(mode == "credit" && args["threadId"] as? String == thread)
+                reply(["threadUsage": ["threadId": thread, "estimatedUsageCreditsMicros": 450000]])
             case "config/read":
                 reply(["config": ["features": features, "web_search": "disabled", "forced_login_method": "chatgpt",
                                   "mcp_servers": ["external": ["enabled": true]]]])
             case "thread/start":
                 precondition((args["baseInstructions"] as? String)?.contains("Expressive head and attention") == true)
-                precondition(number == 0 && args["model"] as? String == "gpt-6.2-astra")
+                precondition((number == 0 || mode == "credit") && args["model"] as? String == "gpt-6.2-astra")
                 precondition(args["ephemeral"] as? Bool == true && args["sandbox"] as? String == "read-only")
                 let config = args["config"] as! Object, servers = config["mcp_servers"] as! Object
                 precondition((servers["external"] as! Object)["enabled"] as? Bool == false)
@@ -81,6 +92,13 @@ enum ROBAstraCopilotTests {
                 let items = args["input"] as! [Object]
                 utterance = items.last!["text"] as! String
                 precondition(args["threadId"] as? String == thread)
+                if mode == "credit" {
+                    precondition(args["effort"] as? String == "ultra")
+                    precondition(items.filter { $0["type"] as? String == "image" }.count == 1)
+                    reply(["turn": ["id": turn]])
+                    done("WAIT")
+                    continue
+                }
                 if mode == "visual" {
                     precondition(items.allSatisfy { $0["type"] as? String != "image" })
                     let context = items.compactMap { $0["text"] as? String }.joined()
@@ -302,6 +320,52 @@ enum ROBAstraCopilotTests {
         run(0)
     }
 
+    static func verifyCreditTransport(_ executable: URL) {
+        let suite = "CerebroCreditFixture-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let budget = ROBCreditAutonomy(defaults: defaults)
+        budget.configure(percent: 1, task: "", nextLaunch: true)
+        let resumed = ROBCreditAutonomy(defaults: defaults)
+        precondition(resumed.queued && !resumed.active)
+        resumed.launch()
+        precondition(resumed.active && !ROBCreditAutonomy(defaults: defaults).queued)
+        let session = resumed.session!
+        precondition(resumed.observe(scene: [:], at: 100) && !resumed.observe(scene: [:], at: 101))
+        precondition(resumed.observe(scene: ["people_seen": 1], at: 102))
+        let limits: Object = ["rateLimits": ["credits": ["hasCredits": true, "unlimited": false, "balance": "100"]]]
+        precondition(resumed.admit(session, account: "synthetic", limits: limits) == nil)
+        precondition(resumed.admit(session, account: "different", limits: limits) != nil)
+        let depleted: Object = ["rateLimits": ["credits": ["hasCredits": true, "unlimited": false, "balance": "99"]]]
+        precondition(resumed.admit(session, account: "synthetic", limits: depleted) != nil)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        func transport(_ mode: String) -> ROBAstraCopilot {
+            let path = dir.appendingPathComponent(mode)
+            try! FileManager.default.createSymbolicLink(at: path, withDestinationURL: executable)
+            return ROBAstraCopilot(executable: { path }, profileURL: profile, historyDirectory: dir, budget: resumed)
+        }
+        let app = transport("credit")
+        let tool: ROBAstraCopilot.Tool = { _, _, _ in fatalError("Unexpected dispatch") }
+        func run(_ count: Int) {
+            app.send("Observe", includeFrontCamera: true, voiceContext: ["source": "autonomous_camera"], tool: tool) { reply in
+                precondition(reply == "WAIT", reply)
+                if count == 1 { precondition(resumed.active); run(2); return }
+                precondition(!resumed.active && abs(resumed.estimatedSpend - 0.9) < 0.000001 && resumed.frameLatency != nil)
+                app.cancel()
+                resumed.configure(percent: 1, task: "", nextLaunch: false)
+                let blocked = transport("unknown-balance")
+                blocked.send("Observe", includeFrontCamera: true, tool: tool) { reason in
+                    precondition(reason.contains("numeric credit balance") && !resumed.active)
+                    defaults.removePersistentDomain(forName: suite)
+                    try! FileManager.default.removeItem(at: dir)
+                    print("Astra fixtures passed, including Ultra image turns, warm rotation, account changes, unknown balance, one-shot launch, credit attribution and cutoff.")
+                    exit(0)
+                }
+            }
+        }
+        run(1)
+    }
+
     static func verifyAuthenticationAndScope(_ executable: URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -318,8 +382,7 @@ enum ROBAstraCopilotTests {
             verify("extra-tools", expectedMessage: "additional tools") {
                 try! FileManager.default.removeItem(at: directory)
                 try! FileManager.default.removeItem(at: history)
-                print("Astra transport, scope, sign-in, text recall, on-demand and attached vision, privacy, replay rejection and cancellation fixtures passed.")
-                exit(0)
+                verifyCreditTransport(executable)
             }
         }
     }

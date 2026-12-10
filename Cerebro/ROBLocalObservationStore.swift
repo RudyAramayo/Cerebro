@@ -60,7 +60,7 @@ final class ROBLocalObservationStore {
         }
         return result
     }
-    func snapshot(camera: String, includeDepth: Bool, maximumAge: Double, includeRGB: Bool = true,
+    func snapshot(camera: String, includeDepth: Bool, maximumAge: Double, includeRGB: Bool = true, maximumVisualEdge: Int? = nil,
                   completion: @escaping (Result<[String: Any], Error>) -> Void) {
         guard includeRGB || (includeDepth && camera != "panorama") else {
             completion(.failure(ROBLocalControlError("Depth-only snapshots require a depth camera"))); return
@@ -104,11 +104,16 @@ final class ROBLocalObservationStore {
                         "rgb_included": includeRGB, "robot_registration_verified": false]
                     if includeRGB {
                         let input = CIImage(cvPixelBuffer: pixels)
-                        guard let image = self.context.createCGImage(input, from: input.extent),
+                        let side = max(input.extent.width, input.extent.height)
+                        let scale = maximumVisualEdge.map { min(1, CGFloat($0) / side) } ?? 1
+                        let preview = input.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                        guard let image = self.context.createCGImage(preview, from: preview.extent.integral),
                               let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.85]) else {
                             throw ROBLocalControlError("Unable to encode camera pixels")
                         }
                         result["jpeg_base64"] = jpeg.base64EncodedString()
+                        result["jpeg_width"] = image.width
+                        result["jpeg_height"] = image.height
                     } else if frame.alignedDepth == nil {
                         throw ROBLocalControlError("Aligned depth unavailable; no inferred depth supplied")
                     }

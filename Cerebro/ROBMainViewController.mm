@@ -2235,6 +2235,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (void)copilotWorkspaceWillSleep:(NSNotification *)notification
 {
+    if (ROBCreditAutonomy.shared.active) { [ROBCreditAutonomy.shared stop:@"Mac sleep ended the credit session."]; [self.robAI cancelCopilot]; }
     [ROBCameraPower cancelPendingSleep];
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
@@ -3456,10 +3457,47 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     }
 }
 
+- (void)creditAllocationEnded:(NSNotification *)notification
+{
+    [self.cameraViewController setCreditCameraDemandActive:NO];
+    if (self.autonomyCoordinator.hasSpokenRoam) [self.autonomyCoordinator stopWithReason:@"Credit allocation ended"];
+    if (self.copilotCameraSession || self.copilotReviewToken || [self.localArmRoutineCallID hasPrefix:@"astra:"] ||
+        [ROBTorsoControlCenter shared].hasReviewedTurn) [self copilotToolCancelled:notification];
+}
+
+- (void)pollAutonomousCamera
+{
+    ROBCreditAutonomy *budget = ROBCreditAutonomy.shared;
+    [self.cameraViewController setCreditCameraDemandActive:budget.active && !ROBCameraPower.isStandby];
+    if (!budget.active || self.runtimeIsShuttingDown) return;
+    if (ROBCameraPower.isStandby) {
+        [budget stop:@"Cameras are in standby. Say Rob, cameras on, then start a credit session."];
+        [self.robAI cancelCopilot];
+        return;
+    }
+    if (self.copilotVoiceInteractionID || self.copilotSpokenTurn || self.copilotReviewToken ||
+        self.speechBox.isSpeaking || self.speechBox.assistantStatusInputSuppressed) return;
+    if (self.copilotCameraSession || [self localPowerHasActiveMotion]) {
+        [budget report:@"Waiting for the current robot operation or camera hold to finish."];
+        return;
+    }
+    [self.robAI pollCreditCameraWithReply:^(NSString *answer) {
+        if (self.runtimeIsShuttingDown || ROBCameraPower.isStandby) return;
+        [self appendConversationText:answer fromUser:NO];
+        if (!budget.active) { [self.speechBox sayCopilotReadback:answer completion:nil]; return; }
+        NSUUID *interaction = NSUUID.UUID;
+        self.copilotVoiceInteractionID = interaction;
+        self.copilotVoiceAttentionUntil = DBL_MAX;
+        self.copilotMayStartAttentionAfterReply = nil;
+        [self readCopilotConversationReply:answer interaction:interaction];
+    }];
+}
+
 - (void)robotActionBridgeTick:(NSTimer *)timer
 {
     NSDate *now = [NSDate date];
     NSTimeInterval nowUptime = NSProcessInfo.processInfo.systemUptime;
+    [self pollAutonomousCamera];
     [self updatePersonTrackingUprightRestAtUptime:nowUptime];
     [self updatePersonTrackingAttentionAtUptime:nowUptime];
     NSArray<NSString *> *callIDs = [self.pendingRobotActionRequests.allKeys copy];
@@ -3727,6 +3765,9 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     [self closeCopilotVoiceConversationWithAcknowledgement:NO];
     if (!hadPendingTurn) [self.robAI cancelCopilot];  // Also cancels a pending typed turn or camera request.
     if (![command isEqual:@"cameras_on"]) {
+        if (ROBCreditAutonomy.shared.active || ROBCreditAutonomy.shared.queuedForLaunch) {
+            [ROBCreditAutonomy.shared stop:@"Camera standby ended the credit allocation."];
+        }
         NSString *reason = @"Local microphone requested camera standby";
         if ([ROBNeckQRCalibration shared].isRunning) [[ROBNeckQRCalibration shared] stop];
         if (self.handWaveFocusTimer) [self stopHandWaveFocus];
@@ -3786,6 +3827,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (void)didRecognizeLocalConversationEnd
 {
+    if (ROBCreditAutonomy.shared.active) { [ROBCreditAutonomy.shared stop:@"Conversation closed. Autonomous observation stopped."]; [self.robAI cancelCopilot]; }
     [self closeCopilotVoiceConversationWithAcknowledgement:YES];
 }
 
@@ -3852,11 +3894,17 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     NSDictionary *voiceContext = @{@"source":@"local_microphone", @"interaction_id":interaction.UUIDString,
         @"room_attention":[ROBCopilotRoomAttention sceneStatus],
         @"camera_attention":self.copilotRoomAttentionStatus};
+    BOOL creditTurn = ROBCreditAutonomy.shared.active;
     [self.robAI sendCopilotText:text includeFrontCamera:includeCamera voiceContext:voiceContext.copy completion:^(NSString *result) {
         if (![interaction isEqual:self.copilotSpokenTurn] || ![interaction isEqual:self.copilotVoiceInteractionID]) { return; }
         self.copilotSpokenTurn = nil;
         [self appendConversationText:result fromUser:NO];
         [self publishCopilotVoiceStatus:result];
+        if (creditTurn && !ROBCreditAutonomy.shared.active) {
+            [self closeCopilotVoiceConversationWithAcknowledgement:NO];
+            [self.speechBox sayCopilotReadback:result completion:nil];
+            return;
+        }
         [self readCopilotConversationReply:result interaction:interaction];
     }];
 }
@@ -4093,6 +4141,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 - (void)viewDidLoad
 {
     [super viewDidLoad];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(creditAllocationEnded:)
+        name:@"ROBCreditAutonomyEnded" object:ROBCreditAutonomy.shared];
     [self configureConversationTranscript];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(copilotWorkspaceWillSleep:)
         name:NSWorkspaceWillSleepNotification object:nil];
@@ -4330,6 +4380,14 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [NSApp activateIgnoringOtherApps:YES];
         [[self.tastsWindowController window] makeKeyAndOrderFront:nil];
+        if (self.runtimeIsShuttingDown) return;
+        [ROBCreditAutonomy.shared launch];
+        [ROBAstraCopilotWindow showFor:self.robAI];
+        if (!self.speechBox.isSpeaking && !self.copilotVoiceInteractionID && ![self localPowerHasActiveMotion]) {
+            NSString *ready = ROBCreditAutonomy.shared.active ? @"Cerebro is ready. Checking the camera for the scheduled task." :
+                @"Cerebro is ready. Choose a credit percentage in ChatGPT Copilot, or say Hey Rob to talk.";
+            [self.speechBox sayCopilotReadback:ready completion:nil];
+        }
     });
 }
 
@@ -4496,6 +4554,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         return;
     }
     self.runtimeIsShuttingDown = YES;
+    if (ROBCreditAutonomy.shared.active) [ROBCreditAutonomy.shared stop:@"Cerebro closed the active allocation."];
     self.copilotVoiceAttentionUntil = 0;
     self.copilotVoiceInteractionID = nil;
     [self clearLocalPowerWake];
@@ -4620,6 +4679,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (void)applyPrioritySoftwareStopWithReason:(NSString *)reason
 {
+    if (ROBCreditAutonomy.shared.active || ROBCreditAutonomy.shared.queuedForLaunch) { [ROBCreditAutonomy.shared stop:@"Robot Stop ended the credit session."]; [self.robAI cancelCopilot]; }
     [ROBCameraPower cancelPendingSleep];
     [[ROBTorsoControlCenter shared] cancelReviewedTurn];
     self.copilotVoiceAttentionUntil = 0;
@@ -6814,6 +6874,10 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     }
     if ([msg isEqualToString:@"RequestToBeMasterController"])
     {
+        if (ROBCreditAutonomy.shared.active) {
+            [ROBCreditAutonomy.shared stop:@"A manual controller took over."];
+            [self.robAI cancelCopilot];
+        }
         if (self.copilotCameraSession || self.copilotReviewToken || [self.localArmRoutineCallID hasPrefix:@"astra:"]) {
             [self.robAI cancelCopilot];
         }
