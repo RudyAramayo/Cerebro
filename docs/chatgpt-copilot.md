@@ -82,7 +82,7 @@ Copilot uses the robot’s front-facing Luxonis camera for visual questions and 
 
 2. **Give the front stream time to start.** Copilot uses a fresh frame immediately when one is ready. While the stream starts or the image encoder is busy, Copilot waits up to eight seconds for another frame. Each image must still be at most 1.2 seconds old when shared.
 
-3. **Read the camera status.** If the status says **No live front-camera frame arrived**, check the front camera’s power and USB connection. Open **Camera Capture** from Cerebro’s main window and look for a changing preview. A typed request that ended without an image can be sent again with **Include Front Camera** selected. If a spoken visual question cannot get a frame, Copilot can explain the camera problem by voice.
+3. **Read the camera status.** If the status says **No live front-camera frame arrived**, check the front camera’s power and USB connection. Open **Camera Capture** from Cerebro’s main window and look for a changing preview. If the Luxonis stream was working and stops, the December 11 development build restarts its front-camera helper after 12 seconds without another frame. A changing preview confirms recovery. Camera standby keeps capture off. A typed request that ended without an image can be sent again with **Include Front Camera** selected. If a spoken visual question cannot get a frame, Copilot can explain the camera problem by voice.
 
 4. **Check your autonomous allocation.** An active allocation can show **Waiting for a fresh front-camera frame** as the stream starts, or **Waiting for the front camera** with a capture error. Leave it running. A failed capture before submission uses no model turn. Cerebro keeps the allocation and its recorded spend, then retries after a two-second pause when a fresh image is available. To cancel, select **End allocation**. Putting cameras in standby ends the allocation. To resume after standby, say **“Rob, cameras on,”** check the percentage, then choose **Start now**.
 
@@ -127,7 +127,7 @@ On one robot Mac, **Set Up Voice Input** immediately returned denied and the Spe
 
 ## 2. Wake ROB and keep talking
 
-1. Say **“Hey Rob.”** When Cerebro answers **“Listening,”** give a request such as **“Turn your head around as far as you can.”** A request can also follow “Hey Rob” in the same sentence. A bare wake opens the microphone immediately. Head attention can begin with your next request.
+1. Say **“Hey Rob.”** When Cerebro answers **“Listening,”** give a request such as **“Turn your head around as far as you can.”** A request can also follow “Hey Rob” in the same sentence. Head attention can begin with your next request. [If ROB misses your follow-up](#if-rob-misses-your-follow-up), check the voice status.
 2. After Cerebro answers, continue in your own words. You can say **“Say hello to Sam”**, **“Look over here,”** or **“What color is the card I’m holding?”** You can leave the Copilot window closed.
 3. Say **“stop listening”** or **“end conversation”** to close dialogue and end room attention. The Mac stays awake. An open conversation also returns to standby after 45 seconds without a new request. The timer pauses while Astra works and speaks. Say **“Hey Rob”** to start again. **“ROB stop”** requests an immediate robot hold. If the speech recognizer hears only **“stop”** first, Cerebro also requests a hold and ends the conversation. For a conversation-only close, say **“end conversation.”** To put the Mac to sleep, use the spoken power command below.
 
@@ -140,6 +140,18 @@ On one robot Mac, **Set Up Voice Input** immediately returned denied and the Spe
 *After the conversation closes, say “Hey Rob” to start the next one.*
 
 If **Voice commands** shows **Waiting for local microphone input**, check the selected microphone and its input level in **System Settings → Sound → Input**. Check **System Settings → Privacy & Security → Microphone** for microphone access. For speech access, follow **Set up voice input on this Mac** above. Then say **“Hey Rob”** again. Apple recognizes speech on the Mac. Conversation requests go to the ChatGPT account used by Codex. Cerebro handles wake, stop and power commands locally. Nearby voices can be heard during an open conversation. For actions that require approval, Cerebro accepts a fresh final microphone transcript containing the spoken challenge. It does not authenticate the speaker.
+
+### If ROB misses your follow-up
+
+1. In **Window → ChatGPT Copilot**, say **“Hey Rob.”** Let **“Listening”** finish. Under **Voice commands**, look for **Listening for your next request.** Say **“Look over at me.”** The main window’s **Main AI** transcript shows the words Cerebro accepted.
+
+2. If 45 seconds pass without an accepted first request, **Voice commands** shows a retry. When voice is ready and idle, ROB says the retry once. It stays quiet if you are already speaking or the conversation has had a reply. Say **“Hey Rob, look over at me”** in one sentence. If the microphone wasn’t ready, select **Set Up Voice Input**. If the status says input was interrupted, let recognition restart, then repeat the whole sentence.
+
+![The Voice commands status says Cerebro missed the request after Hey Rob and suggests saying the name and request together.](images/chatgpt-copilot/voice-missed-followup.webp)
+
+*The missed first request appears here after the listening window closes. This native Copilot panel shows a simulated timeout.*
+
+3. If your words appear but the head stays still, check ROB’s reply. Camera attention needs fresh front-camera observations and a known, active neck pose. Open **Camera Capture** and check for a changing front view. ROB can hold its gaze when the view contains several people or the head location is uncertain.
 
 ![The synthetic microphone recovery state shows Waiting for local microphone input in the Voice commands area.](images/chatgpt-copilot/microphone.webp)
 
@@ -285,6 +297,8 @@ In the main robot window, **Send to ROB** also submits an operator message. Appl
 
 ## Development verification
 
+December 11 isolated tests covered a stalled front-camera helper and an Apple Speech request that stopped after partial words. If the microphone still receives audio, Cerebro restarts recognition. It sends the follow-up to Astra only on a final transcript. The signed development build was installed on the robot Mac.
+
 December 10 camera recovery tests used synthetic frames and a simulated account. They covered a ready frame, a delayed next frame, an old frame, missing image data, the retry deadline and camera standby. A failed autonomous capture preserved the allocation and submitted zero model turns. A subsequent fresh frame could be used after the two-second retry delay.
 
 Tests of the rebuilt native speech handler accepted “Hey Rob goto sleep,” “Hey, Rob. Go to sleep.” and a separate “go to sleep” after a fresh wake. The first-reply test also covered an expired ten-second window, an intervening utterance and a closed conversation. These tests supplied transcripts and intercepted the power request before it could reach macOS. After installing the signed build, loudspeaker playback of “Hey Rob” reached the local microphone. Cerebro finished saying “Listening” and opened the first-reply window. “End conversation” closed it. Cameras stayed suspended throughout this acoustic check.
@@ -314,6 +328,8 @@ The installed voice update received fresh frames from the USB microphone with on
 In a separate two-turn test with a real signed-in Astra session and simulated robot tools, the first pickup request returned a moved can and no grasp. After the operator changed the instruction, Astra requested a new workspace search. The fixture returned one unverified candidate. Physical pickup, base motion and liquid transfer require separate hardware verification.
 
 ## Screenshot provenance
+
+Voice follow-up update · December 11, 2026. The missed-request illustration uses Cerebro’s native Copilot window with a simulated timeout.
 
 Camera recovery update · December 10, 2026. The Test one frame and Test Gemini Live controls, both provider statuses, Command field and earlier missing-frame message are crops from the installed Cerebro window. The test outcome includes only latency and credit status.
 

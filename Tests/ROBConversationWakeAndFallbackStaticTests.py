@@ -67,7 +67,7 @@ def main() -> None:
     )
     require(
         "submitAddressedWakeTurnAsText" in input_handler
-        and "[self.robAI sendRecognizedSpeechText:textInput speechWordiness:speechWordiness]" in input_handler,
+        and "[self.robAI sendOperatorText:textInput]" in input_handler,
         "The first addressed request is not submitted after pre-wake audio is withheld",
     )
 

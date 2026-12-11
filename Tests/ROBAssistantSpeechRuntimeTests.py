@@ -28,6 +28,7 @@ methods = "\n".join(method(marker) for marker in [
     "- (void)finishSpeechQueueIfIdle\n{",
     "- (void)cancelPendingSpeech\n{",
     "- (void)teardownSpeechRecognition\n{",
+    "- (void)endLocalRecognitionInput\n{",
     "- (void)processCapturedMicrophoneBuffer:(AVAudioPCMBuffer *)buffer\n{",
     "- (void)processLocalRecognitionTranscript:(NSString *)transcription isFinal:(BOOL)isFinal generation:(NSUInteger)generation\n{",
     "- (BOOL)consumeLocalPriorityStop:(NSString *)transcription generation:(NSUInteger)generation\n{",
@@ -111,6 +112,8 @@ enum {AVSpeechBoundaryImmediate=0};
 @property BOOL recognitionContainsSpeechOutput,speechQueueCancellationInProgress,localPriorityStopConsumed;
 @property NSUInteger assistantStatusGeneration,recognitionGeneration,localPriorityStopRecognitionGeneration,restarts,deliveredLocalFinalGeneration;
 @property Sink *delegate,*speechRequest,*task;
+@property (weak) Sink *endedLocalRequest;
+#define SFSpeechAudioBufferRecognitionRequest Sink
 @property NSString *currentTextInput;
 @property NSTimer *debounceSpeechInputTimer;
 @property NSMutableArray *pendingSpeechUtterances;

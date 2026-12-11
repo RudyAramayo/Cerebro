@@ -172,6 +172,7 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 @property (nonatomic, strong) SFSpeechRecognizer *speechRecognizer;
 @property (atomic, strong) SFSpeechAudioBufferRecognitionRequest *speechRequest;
 @property (atomic, weak) SFSpeechAudioBufferRecognitionRequest *lastFedLocalRequest;
+@property (atomic, weak) SFSpeechAudioBufferRecognitionRequest *endedLocalRequest;
 @property (atomic, assign) NSTimeInterval lastLocalBufferUptime;
 @property (atomic, assign) NSTimeInterval lastCaptureBufferUptime;
 @property (atomic, assign) NSUInteger captureGeneration;
@@ -905,6 +906,15 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     NSLog(@"Starting speech recognizer with locale %@", locale);
 }
 
+- (void)endLocalRecognitionInput
+{
+    SFSpeechAudioBufferRecognitionRequest *request = self.speechRequest;
+    if (!request || request == self.endedLocalRequest) return;
+    // A quiet partial asks Apple for its final. Another tap buffer cannot reopen that request.
+    self.endedLocalRequest = request;
+    [request endAudio];
+}
+
 - (BOOL)consumeLocalPriorityStop:(NSString *)transcription generation:(NSUInteger)generation
 {
     if (!ROBLocalSpeechContainsPriorityStop(transcription)) { return NO; }
@@ -916,7 +926,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     if (self.localPriorityStopConsumed && self.localPriorityStopRecognitionGeneration == generation) { return YES; }
     self.localPriorityStopConsumed = YES;
     self.localPriorityStopRecognitionGeneration = generation;
-    [self.speechRequest endAudio];
+    [self endLocalRecognitionInput];
     if ([self.delegate respondsToSelector:@selector(didRecognizeLocalPriorityStop:)]) {
         [self.delegate didRecognizeLocalPriorityStop:transcription];
     } else {
@@ -973,7 +983,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         self.localPriorityStopRecognitionGeneration = generation;
         [self.debounceSpeechInputTimer invalidate];
         self.debounceSpeechInputTimer = nil;
-        [self.speechRequest endAudio];
+        [self endLocalRecognitionInput];
         [self.delegate didRecognizeLocalConversationEnd];
         return;
     }
@@ -1008,7 +1018,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     self.debounceSpeechInputTimer = [NSTimer scheduledTimerWithTimeInterval:silence repeats:NO block:^(NSTimer *timer) {
         if (self.isShuttingDown || self.assistantStatusInputSuppressed || self.isSpeaking ||
             self.recognitionContainsSpeechOutput || generation != self.recognitionGeneration) { return; }
-        [self.speechRequest endAudio];
+        [self endLocalRecognitionInput];
     }];
 }
 
@@ -1019,7 +1029,8 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     // Keep on-device interruption listening during TTS. Cloud conversation
     // remains muted so ROB's speaker output is not streamed back as a turn.
     if (self.isSpeaking || self.assistantStatusInputSuppressed) { self.recognitionContainsSpeechOutput = YES; }
-    [self.speechRequest appendAudioPCMBuffer:buffer];
+    SFSpeechAudioBufferRecognitionRequest *request = self.speechRequest;
+    if (request != self.endedLocalRequest) [request appendAudioPCMBuffer:buffer];
     if (!self.isSpeaking && !self.assistantStatusInputSuppressed && [self.delegate respondsToSelector:@selector(didCaptureAudioBuffer:)]) {
         [self.delegate didCaptureAudioBuffer:buffer];
     }
@@ -1090,6 +1101,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
             SFSpeechAudioBufferRecognitionRequest *request = self.speechRequest;
             [self processCapturedMicrophoneBuffer:buffer];
             if (request && generation == self.captureGeneration && request == self.speechRequest &&
+                request != self.endedLocalRequest &&
                 (!self.assistantStatusInputSuppressed || self.copilotSpeechStopOnly)) {
                 self.lastLocalBufferUptime = NSProcessInfo.processInfo.systemUptime;
                 self.lastFedLocalRequest = request;
@@ -1148,7 +1160,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 - (void)teardownSpeechRecognition
 {
     self.recognitionGeneration += 1;
-    [self.speechRequest endAudio];
+    [self endLocalRecognitionInput];
     [self.task cancel];
     self.task = nil;
     self.speechRequest = nil;
@@ -1221,8 +1233,9 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
 - (void)captureOutput:(AVCaptureOutput *)captureOutput didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer fromConnection:(AVCaptureConnection *)connection
 {
-    if (!self.isSpeaking && !self.assistantStatusInputSuppressed)
-        [self.speechRequest appendAudioSampleBuffer:sampleBuffer];
+    SFSpeechAudioBufferRecognitionRequest *request = self.speechRequest;
+    if (!self.isSpeaking && !self.assistantStatusInputSuppressed && request != self.endedLocalRequest)
+        [request appendAudioSampleBuffer:sampleBuffer];
 }
 
 
@@ -1367,7 +1380,8 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
 - (BOOL)localSpeechRequestReceivesAudio
 {
-    if (!self.speechRequest || self.lastFedLocalRequest != self.speechRequest) { return NO; }
+    SFSpeechAudioBufferRecognitionRequest *request = self.speechRequest;
+    if (!request || self.endedLocalRequest == request || self.lastFedLocalRequest != request) { return NO; }
     return self.lastLocalBufferUptime > 0 && NSProcessInfo.processInfo.systemUptime - self.lastLocalBufferUptime < 1.5;
 }
 
@@ -1382,6 +1396,12 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
              @"on_device_supported":@(self.speechRecognizer.supportsOnDeviceRecognition),
              @"recognizer_available":@(self.speechRecognizer.isAvailable), @"recognizer_disabled":@(self.localRecognitionUnavailable),
              @"task_state": self.task ? @(self.task.state) : @(-1), @"recording_owns_input":@(self.hologramRecordingOwnsMicrophone)};
+}
+
+- (BOOL)hasPendingLocalMicrophoneText
+{
+    return self.speechRequest && !self.recognitionContainsSpeechOutput && self.currentTextInput.length &&
+        self.deliveredLocalFinalGeneration != self.recognitionGeneration;
 }
 
 - (BOOL)isLocalCopilotVoiceReady

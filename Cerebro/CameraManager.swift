@@ -1435,6 +1435,9 @@ private final class DepthCameraServiceClient {
     private static let pythonRelaunchBaseDelaySeconds: TimeInterval = 0.5
     private static let pythonRelaunchMaximumDelaySeconds: TimeInterval = 8.0
     private static let pythonHealthyRunSeconds: TimeInterval = 10.0
+    // Even USB2 streams at >= 2 fps. Time raw IPC frames, before UI and inference throttles.
+    private static let frontFrameStallSeconds: TimeInterval = 12
+    private var lastFrontFrameUptime: TimeInterval?
     private static let receiveBufferCompactionThresholdBytes = 64 * 1024 * 1024
     private var pythonProcess: Process?
     private var pythonRelaunchWorkItem: DispatchWorkItem?
@@ -1486,8 +1489,12 @@ private final class DepthCameraServiceClient {
     }
     
     private func launchPythonProcess() {
-        guard !ROBCameraPower.isStandby, let socketPath = socketPath, !socketPath.isEmpty,
-              stopPythonProcess() else { return }
+        guard !ROBCameraPower.isStandby, let socketPath = socketPath, !socketPath.isEmpty else { return }
+        guard stopPythonProcess() else {
+            // Retain ownership and wait before trying again. Never launch a second owner.
+            schedulePythonRelaunch()
+            return
+        }
 
         guard let scriptPath = Bundle.main.path(forResource: "Webcam_color", ofType: "py") else {
             print("Webcam_color.py missing")
@@ -1529,6 +1536,7 @@ private final class DepthCameraServiceClient {
             }
             try task.run()
             pythonProcess = task
+            lastFrontFrameUptime = nil
             queue.asyncAfter(deadline: .now() + Self.pythonHealthyRunSeconds) { [weak self, weak task] in
                 guard let self, let task,
                       self.pythonProcess === task,
@@ -1576,6 +1584,37 @@ private final class DepthCameraServiceClient {
         while process.isRunning && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.02)
         }
+    }
+
+    private func recordFrontHelperFrame() {
+        guard role == .face, shouldLaunchPython, let process = pythonProcess else { return }
+        let first = lastFrontFrameUptime == nil
+        lastFrontFrameUptime = ProcessInfo.processInfo.systemUptime
+        if first {
+            checkFrontFrameStream(process, generation: activeRunGeneration)
+        }
+    }
+
+    private func checkFrontFrameStream(_ process: Process, generation: UInt64) {
+        guard pythonProcess === process, process.isRunning, shouldRun,
+              activeRunGeneration == generation, !ROBCameraPower.isStandby,
+              let last = lastFrontFrameUptime else { return }
+        let remaining = last + Self.frontFrameStallSeconds - ProcessInfo.processInfo.systemUptime
+        if remaining > 0 {
+            queue.asyncAfter(deadline: .now() + remaining) { [weak self, weak process] in
+                if let process { self?.checkFrontFrameStream(process, generation: generation) }
+            }
+            return
+        }
+        // A plugged-in OAK can wedge inside native pipeline shutdown with both the
+        // child and socket still alive. Reap only this previously streaming worker.
+        lastFrontFrameUptime = nil
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        cancelConnection()
+        onStateChange?(.reconnecting, "Front depth camera stopped sending frames. Restarting its helper.", generation)
+        stopPythonProcess()
+        schedulePythonRelaunch()
     }
 
     private func pythonProcessDidTerminate(_ process: Process) {
@@ -1871,6 +1910,7 @@ private final class DepthCameraServiceClient {
                 reportedStreaming = true
                 onStateChange?(.streamingRGBD, nil, activeRunGeneration)
             }
+            recordFrontHelperFrame()
 
             let frameSet = CameraFrameSet(
                 source: .depthAIService,

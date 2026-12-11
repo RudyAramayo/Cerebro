@@ -106,7 +106,7 @@ def main() -> None:
         "Stage stop no longer cancels the gesture, holds the arms, and stops the base",
     )
 
-    arm_stop = braced_declaration(MAIN, 'if (armTool && [command isEqual:@"stop"])')
+    arm_stop = braced_declaration(MAIN, 'if (armTool && ( [command isEqual:@"stop"] || [command isEqual:@"end_arm_session"] ))')
     require(
         "stageShowCoordinator cancelWithReason" in arm_stop
         and "applyPrioritySoftwareStopWithReason" in arm_stop

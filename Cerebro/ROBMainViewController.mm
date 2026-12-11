@@ -3465,6 +3465,12 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         [ROBTorsoControlCenter shared].hasReviewedTurn) [self copilotToolCancelled:notification];
 }
 
+- (BOOL)copilotVoiceChannelOccupied
+{
+    return self.copilotVoiceInteractionID || self.copilotSpokenTurn || self.copilotReviewToken ||
+        self.speechBox.isSpeaking || self.speechBox.assistantStatusInputSuppressed;
+}
+
 - (void)pollAutonomousCamera
 {
     ROBCreditAutonomy *budget = ROBCreditAutonomy.shared;
@@ -3475,8 +3481,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         [self.robAI cancelCopilot];
         return;
     }
-    if (self.copilotVoiceInteractionID || self.copilotSpokenTurn || self.copilotReviewToken ||
-        self.speechBox.isSpeaking || self.speechBox.assistantStatusInputSuppressed) return;
+    if ([self copilotVoiceChannelOccupied]) return;
     if (self.copilotCameraSession || [self localPowerHasActiveMotion]) {
         [budget report:@"Waiting for the current robot operation or camera hold to finish."];
         return;
@@ -3484,6 +3489,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     [self.robAI pollCreditCameraWithReply:^(NSString *answer) {
         if (self.runtimeIsShuttingDown || ROBCameraPower.isStandby) return;
         [self appendConversationText:answer fromUser:NO];
+        // The operator may have started speaking while the autonomous request was in flight.
+        if ([self copilotVoiceChannelOccupied]) return;
         if (!budget.active) { [self.speechBox sayCopilotReadback:answer completion:nil]; return; }
         NSUUID *interaction = NSUUID.UUID;
         self.copilotVoiceInteractionID = interaction;
@@ -3626,7 +3633,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     [self.robAI sendAudioBuffer:buffer];
 }
 
-- (void)armCopilotConversationIdleTimer:(NSUUID *)interaction
+- (void)armCopilotConversationIdleTimer:(NSUUID *)interaction awaitingFirstRequest:(BOOL)awaitingFirstRequest
 {
     if (![interaction isEqual:self.copilotVoiceInteractionID] || self.copilotVoiceAttentionUntil == 0 ||
         self.runtimeIsShuttingDown) { return; }
@@ -3638,6 +3645,13 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(idleSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if ([interaction isEqual:self.copilotVoiceInteractionID] && self.copilotVoiceAttentionUntil == deadline) {
             [self closeCopilotVoiceConversationWithAcknowledgement:NO];
+            if (awaitingFirstRequest) {
+                [self publishCopilotVoiceStatus:@"I didn’t catch a request after “Hey Rob.” Say “Hey Rob” and your request together."];
+                if (!self.runtimeIsShuttingDown && ![self copilotVoiceChannelOccupied] &&
+                    self.speechBox.isLocalCopilotVoiceReady && !self.speechBox.hasPendingLocalMicrophoneText) {
+                    [self.speechBox sayCopilotReadback:@"I didn’t catch your request. Say my name and your request together." completion:nil];
+                }
+            }
         }
     });
 }
@@ -3654,18 +3668,35 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     }];
 }
 
+- (void)acknowledgeCopilotWake:(NSUUID *)interaction
+{
+    void (^resume)(BOOL) = ^(BOOL finished) {
+        if (![interaction isEqual:self.copilotVoiceInteractionID] || self.runtimeIsShuttingDown) return;
+        BOOL ready = self.speechBox.isLocalCopilotVoiceReady;
+        if (!finished || !ready) {
+            [self closeCopilotVoiceConversationWithAcknowledgement:NO];
+            [self publishCopilotVoiceStatus:ready
+                ? @"Wake acknowledgement interrupted. Say “Hey Rob” and your request together."
+                : @"The microphone wasn’t ready after “Hey Rob.” Choose Set Up Voice Input in ChatGPT Copilot."];
+            return;
+        }
+        if ([interaction isEqual:self.copilotPowerWakeInteraction])
+            self.copilotPowerWakeUntil = NSProcessInfo.processInfo.systemUptime + 10;
+        [self armCopilotConversationIdleTimer:interaction awaitingFirstRequest:YES];
+    };
+    if (![self.speechBox sayCopilotReadback:@"Listening." completion:resume]) resume(NO);
+}
+
 - (void)readCopilotConversationReply:(NSString *)reply interaction:(NSUUID *)interaction
 {
     if (![interaction isEqual:self.copilotVoiceInteractionID] || self.copilotVoiceAttentionUntil == 0 ||
         self.runtimeIsShuttingDown) return;
     BOOL queued = [self.speechBox sayCopilotReadback:reply completion:^(BOOL finished) {
         if (![interaction isEqual:self.copilotVoiceInteractionID]) return;
-        if (finished && [interaction isEqual:self.copilotPowerWakeInteraction])
-            self.copilotPowerWakeUntil = NSProcessInfo.processInfo.systemUptime + 10;
-        [self armCopilotConversationIdleTimer:interaction];
+        [self armCopilotConversationIdleTimer:interaction awaitingFirstRequest:NO];
         if (finished) [self beginAutomaticCameraAttentionForInteraction:interaction];
     }];
-    if (!queued) [self armCopilotConversationIdleTimer:interaction];
+    if (!queued) [self armCopilotConversationIdleTimer:interaction awaitingFirstRequest:NO];
 }
 
 - (void)closeCopilotVoiceConversationWithAcknowledgement:(BOOL)acknowledge
@@ -3693,6 +3724,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     // Save the stop obligations before closing the conversation clears its camera
     // session. The closure first invalidates the live speech ID, including when
     // the model has only a pending still or an unanswered question.
+    BOOL hadConversation = self.copilotVoiceInteractionID != nil;
     BOOL stopArm = [self.localArmRoutineCallID hasPrefix:@"astra:"];
     BOOL stopOther = self.copilotCameraSession || [ROBTorsoControlCenter shared].hasReviewedTurn ||
                      self.autonomyCoordinator.hasSpokenRoam;
@@ -3700,6 +3732,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     NSString *reason = @"Local microphone input lost during supervised motion";
     if (stopArm) [self performOperatorPriorityStopWithReason:reason];
     else if (stopOther) [self applyPrioritySoftwareStopWithReason:reason];
+    if (hadConversation && !stopArm && !stopOther)
+        [self publishCopilotVoiceStatus:@"Microphone input was interrupted. When it resumes, say “Hey Rob” and your request together."];
 }
 
 // Only motion with a live owner needs the physical stop path. A queued review
@@ -3794,7 +3828,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         dialogue = NSUUID.UUID;
         self.copilotVoiceInteractionID = dialogue;
         self.copilotVoiceAttentionUntil = DBL_MAX;
-        [self armCopilotConversationIdleTimer:dialogue];
+        [self armCopilotConversationIdleTimer:dialogue awaitingFirstRequest:NO];
     }
     if (deferSleep) command = @"cameras_off";
     __block NSUUID *announcement = nil;
@@ -3867,7 +3901,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         self.copilotMayStartAttentionAfterReply = nil;
         self.copilotPowerWakeInteraction = self.speechBox.deliveringLocalPowerWake ? interaction : nil;
         self.copilotPowerWakeUntil = 0;
-        [self readCopilotConversationReply:@"Listening." interaction:interaction];
+        [self acknowledgeCopilotWake:interaction];
         return;
     }
     self.conversationHasStartedThisSession = YES;

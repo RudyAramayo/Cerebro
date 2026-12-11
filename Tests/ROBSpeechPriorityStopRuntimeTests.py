@@ -26,6 +26,7 @@ speech_methods = "\n".join(declaration(speech, marker) for marker in [
     "- (BOOL)consumeLocalPowerCommand:(NSString *)command\n{",
     "- (BOOL)consumeLocalPriorityStop:(NSString *)transcription generation:(NSUInteger)generation\n{",
     "- (void)processLocalRecognitionTranscript:(NSString *)transcription isFinal:(BOOL)isFinal generation:(NSUInteger)generation\n{",
+    "- (void)endLocalRecognitionInput\n{",
     "- (void)processCapturedMicrophoneBuffer:(AVAudioPCMBuffer *)buffer\n{",
 ])
 stop_method = declaration(main, "- (void)didRecognizeLocalPriorityStop:(NSString *)transcript\n{")
@@ -81,6 +82,8 @@ __MATCHER__
 @property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,localPriorityStopConsumed,recognitionContainsSpeechOutput,assistantStatusInputSuppressed,copilotSpeechStopOnly,nativeCameraFilmingCue;
 @property NSUInteger recognitionGeneration,localPriorityStopRecognitionGeneration,acknowledgements,speechCancellations,deliveredLocalFinalGeneration;
 @property Request *speechRequest;
+@property (weak) Request *endedLocalRequest;
+#define SFSpeechAudioBufferRecognitionRequest Request
 @property NSTimer *debounceSpeechInputTimer;
 @property NSString *currentTextInput,*lastSpoken;
 @property(copy) void (^pendingCompletion)(BOOL);
@@ -193,6 +196,15 @@ __SPEECH_METHODS__
 @implementation ROBFaceRecognitionService
 + (instancetype)shared{static id value;return value?: (value=[self new]);}
 - (BOOL)noteConversationTranscript:(NSString *)text{return NO;}
+@end
+@interface ROBCreditAutonomy:NSObject
+@property BOOL active,queuedForLaunch;
++ (instancetype)shared;
+- (void)stop:(NSString *)reason;
+@end
+@implementation ROBCreditAutonomy
++ (instancetype)shared { static id value; return value ?: (value=[self new]); }
+- (void)stop:(NSString *)reason { self.active=NO; self.queuedForLaunch=NO; }
 @end
 @interface AI:NSObject
 @property NSUInteger cancellations,copilotCancellations;
@@ -372,9 +384,10 @@ int main(void){@autoreleasepool{
  CHECK([ROBAmberGestureExecutor shared].globalHolds==1 && box.acknowledgements==1 && owner.approvals==0,@"Consumed utterance replayed Stop or later granted approval");
  [box processLocalRecognitionTranscript:@"Stop" isFinal:NO generation:9];
  CHECK([ROBAmberGestureExecutor shared].globalHolds==1,@"Old recognizer callback interrupted current session");
- box.recognitionGeneration=11;box.isSpeaking=NO;box.currentTextInput=@"";box.recognitionContainsSpeechOutput=NO;
+ box.speechRequest=[Request new];box.recognitionGeneration=11;box.isSpeaking=NO;box.currentTextInput=@"";box.recognitionContainsSpeechOutput=NO;
  [box processLocalRecognitionTranscript:@"yes proceed" isFinal:NO generation:11];
- CHECK(owner.approvals==0,@"Partial yes became authority");
+ [box.debounceSpeechInputTimer fire];
+ CHECK(owner.approvals==0 && box.speechRequest.ended==1,@"Local endpoint promoted a partial or failed to await the final");
  [box processLocalRecognitionTranscript:@"yes proceed" isFinal:YES generation:11];
  CHECK(owner.approvals==1,@"Final-only positive path changed");
  box.recognitionGeneration=12;box.currentTextInput=@"";box.isSpeaking=NO;
@@ -383,14 +396,14 @@ int main(void){@autoreleasepool{
  [box processLocalRecognitionTranscript:@"Stop" isFinal:NO generation:12];
  [pending fire];
  CHECK(owner.ordinaryInputs==0 && [ROBAmberGestureExecutor shared].globalHolds==2,@"Stop did not invalidate pending conversational turn");
- box.recognitionGeneration=13;box.currentTextInput=@"";box.isSpeaking=NO;
+ box.recognitionGeneration=13;box.speechRequest=[Request new];box.currentTextInput=@"";box.isSpeaking=NO;
  [box processLocalRecognitionTranscript:@"ordinary words" isFinal:NO generation:13];
  box.isSpeaking=YES;[box.debounceSpeechInputTimer fire];
  CHECK(owner.ordinaryInputs==0,@"Pending turn forwarded speaker audio during TTS");
  box.isSpeaking=NO;[box processCapturedMicrophoneBuffer:mic];
- CHECK(box.speechRequest.appended==2 && owner.cloudBuffers==1,@"Normal cloud capture did not resume");
+ CHECK(box.speechRequest.appended==1 && owner.cloudBuffers==1,@"Normal cloud capture did not resume");
  box.isShuttingDown=YES;[box processCapturedMicrophoneBuffer:mic];
- CHECK(box.speechRequest.appended==2,@"Shutdown still accepted microphone buffers");
+ CHECK(box.speechRequest.appended==1,@"Shutdown still accepted microphone buffers");
  [owner inputText:@"Stop and wave your left arm"];
  CHECK(owner.ordinaryInputs==0 && [ROBAmberGestureExecutor shared].globalHolds==3,@"Stop did not preempt addressed arm/conversation routing");
  [owner inputText:@"the desktop is waiting"];
