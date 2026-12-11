@@ -894,6 +894,10 @@ final class CameraViewController: NSViewController {
             ROBArmRoutineVision.shared.offer(frameSet, role: .face)
         }
         cameraManager = manager
+        ROBLocalObservationStore.shared.frontCaptureDemandChanged = { [weak self] active in
+            self?.copilotStillDemand = active
+            self?.reconcileCameraSession()
+        }
         
         setupCameraControls()
         
@@ -1072,6 +1076,7 @@ final class CameraViewController: NSViewController {
 
     private var armRoutineDemand = false
     private var creditCameraDemand = false
+    private var copilotStillDemand = false
 
     @objc func setCreditCameraDemandActive(_ active: Bool) {
         guard creditCameraDemand != active else { return }
@@ -1102,7 +1107,7 @@ final class CameraViewController: NSViewController {
         guard !ROBCameraPower.isStandby, let cameraManager else { return }
         let shouldRun = cameraViewIsVisible
             || armRoutineDemand
-            || creditCameraDemand || localControlDemand
+            || creditCameraDemand || localControlDemand || copilotStillDemand
             || automaticProcessingNeedsFrames
             || followVideoIsActive
             || bubbleVideoIsActive

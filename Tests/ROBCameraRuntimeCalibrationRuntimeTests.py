@@ -124,7 +124,8 @@ types = '\n'.join(braced_declaration(manager,s) for s in (
     'struct CameraRuntimeCalibration:', 'struct CameraRuntimeCalibrationStreamIdentity',
     'struct CameraDepthRGBGeometryCorrespondence:', 'struct CameraStereoSourceExtrinsics:',
     'struct CameraStereoPairExtrinsics:', 'struct CameraStereoGeometry:', 'private struct DepthCameraPacketHeader:'))
-types += '\n' + vision[vision.index('struct ROBVisionCaptureIdentity {'):vision.index('/// A separate camera consumer')]
+types += '\n' + '\n'.join(braced_declaration(vision, s) for s in (
+    'struct ROBVisionCaptureIdentity {', 'struct ROBWorkspaceCaptureAnchor {'))
 types += '\n' + braced_declaration(registration,'struct ROBFixedHeadRegistrationScope:')
 fixture=fixture.replace('/* TYPES */',types).replace('/* MATCHES */',braced_declaration(registration,'    func matches(_ candidate:'))
 fixture=fixture.replace('RUNTIME_JSON',json.dumps(runtime,separators=(',',':'))).replace('APPLIED_EXPECTED_ID',applied_identity).replace('EXPECTED_ID',identity)

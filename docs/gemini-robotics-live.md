@@ -1,6 +1,6 @@
 # Gemini Robotics Live integration
 
-> **Historical integration.** The November 30, 2026 development build routes operator commands to Astra through the local ChatGPT sign-in in Codex. Gemini Live and OpenAI Realtime are retired in this build. The settings, credentials and procedures below describe earlier builds. [Current Copilot guide](chatgpt-copilot.md)
+> **Historical integration.** The November 30, 2026 development build routes operator commands to Astra through the local ChatGPT sign-in in Codex. Gemini Live and OpenAI Realtime are retired in this build. The settings and procedures below describe the earlier continuous integration. The December 10 development build adds a separate [one-frame Gemini Live comparison](chatgpt-copilot.md#compare-with-gemini-live) with Google API key setup, timing and usage instructions. [Current Copilot guide](chatgpt-copilot.md)
 
 ## What is integrated
 

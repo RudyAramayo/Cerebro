@@ -63,6 +63,87 @@ struct CameraFrameSet {let source=CameraSource.depthAIService;let sequence:UInt6
   offer(5, Date().timeIntervalSince1970 * 1000)
   let resumed = try get("front").get()
   precondition(resumed["sequence"] as? UInt64 == 5)
+  // Real store and encoder, synthetic pixels and timing. Run the main loop to
+  // exercise capture ownership and whichever queue wins the arrival race.
+  func waitUntil(_ condition: () -> Bool) {
+   let until = Date().addingTimeInterval(2)
+   while !condition() && Date() < until {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+   }
+   precondition(condition(), "Timed out waiting for capture state")
+  }
+  var demand: [Bool] = []
+  store.frontCaptureDemandChanged = { demand.append($0) }
+  typealias Capture = Result<[String: Any], Error>
+  var outcome: Capture?
+  func requestFront(_ id: UUID = UUID(), wait: TimeInterval = 0.25) {
+   outcome = nil
+   store.captureFront(owner: id, maximumAge: 1200, maximumVisualEdge: 32, wait: wait) { outcome = $0 }
+  }
+  requestFront()
+  waitUntil { outcome != nil }
+  let instant = try outcome!.get()
+  precondition(instant["sequence"] as? UInt64 == 5 && instant["jpeg_width"] as? Int == 32 && demand.isEmpty)
+  store.discardFrames()
+  requestFront()
+  waitUntil { demand == [true] }
+  store.offerPanorama(jpeg: jpeg, receivedAt: Date(), sequence: 10, generation: 2)
+  store.offer(.init(sequence: 11, rgbSampleBuffer: sample!, alignedDepth: nil, intrinsics: nil,
+                    capturedAtMilliseconds: nil, captureStreamID: "untimed"), role: .face)
+  offer(12, Date().timeIntervalSince1970 * 1000 - 2500)
+  offer(13, Date().timeIntervalSince1970 * 1000)
+  waitUntil { outcome != nil }
+  let recovered = try outcome!.get()
+  precondition(recovered["sequence"] as? UInt64 == 13 && demand == [true, false])
+  store.discardFrames(); demand = []
+  requestFront(wait: 0.08)
+  waitUntil { outcome != nil }
+  guard case .failure(let missing)? = outcome else { fatalError("Timeout fabricated a frame") }
+  precondition(missing.localizedDescription.contains("power and connection") && demand == [true, false])
+  store.offer(.init(sequence: 14, rgbSampleBuffer: sample!, alignedDepth: nil, intrinsics: nil,
+                    capturedAtMilliseconds: nil, captureStreamID: "untimed"), role: .face)
+  requestFront(wait: 0.08)
+  waitUntil { outcome != nil }
+  guard case .failure(let untimed)? = outcome else { fatalError("Receipt time substituted for missing sensor clock") }
+  precondition(untimed.localizedDescription.contains("capture time"))
+  var empty: CMSampleBuffer?
+  CMSampleBufferCreate(allocator: nil, dataBuffer: nil, dataReady: true, makeDataReadyCallback: nil,
+                       refcon: nil, formatDescription: nil, sampleCount: 0, sampleTimingEntryCount: 0,
+                       sampleTimingArray: nil, sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &empty)
+  store.offer(.init(sequence: 15, rgbSampleBuffer: empty!, alignedDepth: nil, intrinsics: nil,
+                    capturedAtMilliseconds: Date().timeIntervalSince1970 * 1000, captureStreamID: "no-pixels"), role: .face)
+  requestFront(wait: 0.08)
+  waitUntil { outcome != nil }
+  guard case .failure(let noPixels)? = outcome else { fatalError("Invalid sample exposed as an image") }
+  precondition(noPixels.localizedDescription.contains("no RGB pixels"))
+  store.discardFrames(); demand = []
+  let first = UUID(), contender = UUID()
+  var firstOutcome: Capture?
+  store.captureFront(owner: first, maximumAge: 1200, maximumVisualEdge: nil, wait: 0.25) { firstOutcome = $0 }
+  waitUntil { demand == [true] }
+  requestFront(contender)
+  guard case .failure(let busy)? = outcome else { fatalError("Overlapping acquisition did not fail immediately") }
+  precondition(busy.localizedDescription.contains("Another request") && firstOutcome == nil && demand == [true])
+  store.cancelFrontCapture(owner: contender)
+  offer(16, Date().timeIntervalSince1970 * 1000)
+  waitUntil { firstOutcome != nil }
+  let firstFrame = try firstOutcome!.get()
+  precondition(firstFrame["sequence"] as? UInt64 == 16 && demand == [true, false])
+  store.discardFrames(); demand = []
+  let cancelled = UUID()
+  var cancellationLeaked = false
+  store.captureFront(owner: cancelled, maximumAge: 1200, maximumVisualEdge: nil, wait: 0.2) { _ in cancellationLeaked = true }
+  waitUntil { demand == [true] }
+  store.cancelFrontCapture(owner: cancelled)
+  precondition(demand == [true, false])
+  requestFront()
+  waitUntil { demand == [true, false, true] }
+  store.cancelFrontCapture(owner: cancelled)
+  ROBCameraPower.isStandby = true; store.discardFrames()
+  waitUntil { outcome != nil }
+  guard case .failure(let privateCamera)? = outcome else { fatalError("Standby released an image") }
+  precondition(privateCamera.localizedDescription.contains("standby") && !cancellationLeaked && demand == [true, false, true, false])
+  print("PASS front capture: fast path, cold/stale recovery, deadline, missing timing/pixels, competing caller, owner cancellation and standby")
   print("PASS actual snapshot encoder: latest frame, JPEG geometry, independent depth-only copy, original timestamps, stale rejection, panorama provenance; no camera/device IO")
  }
 }

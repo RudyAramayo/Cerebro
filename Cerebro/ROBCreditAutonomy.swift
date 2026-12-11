@@ -13,12 +13,14 @@ final class ROBCreditAutonomy: NSObject {
     private(set) var queued: Bool
     private(set) var task: String
     private(set) var session: UUID?
+    private(set) var testingOneFrame = false
     @objc var queuedForLaunch: Bool { queued }
     @objc var active: Bool { session != nil }
     private(set) var status = "Choose a percentage of remaining Codex credits to start."
     private(set) var lastSettledSession: UUID?
     private var lastObservation: String?
     private var lastObservationAt = -Double.infinity
+    private var cameraRetryAt: TimeInterval?
     private(set) var recentExchange = ""
     private var account: String?
     private var openingBalance: Double?
@@ -41,7 +43,7 @@ final class ROBCreditAutonomy: NSObject {
         return defaults.synchronize()
     }
 
-    func configure(percent: Int, task: String, nextLaunch: Bool) {
+    func configure(percent: Int, task: String, nextLaunch: Bool, oneFrame: Bool = false) {
         guard !active, (1...100).contains(percent), task.utf8.count <= 2048 else {
             report("Enter a whole percentage from 1 to 100 and a task of up to 2 KB."); return
         }
@@ -49,6 +51,7 @@ final class ROBCreditAutonomy: NSObject {
         self.task = task.trimmingCharacters(in: .whitespacesAndNewlines)
         queued = nextLaunch
         guard persist() else { stop("Could not save the credit allocation."); return }
+        testingOneFrame = oneFrame && !nextLaunch
         if queued { report("Scheduled once for the next Cerebro launch.") } else { begin() }
     }
 
@@ -72,12 +75,14 @@ final class ROBCreditAutonomy: NSObject {
         recentExchange = ""
         lastObservation = nil
         lastObservationAt = -.infinity
+        cameraRetryAt = nil
         session = UUID()
         report("Waiting for a fresh front-camera frame.")
     }
 
     @objc func stop(_ reason: String) {
         let wasActive = active
+        testingOneFrame = false
         queued = false
         session = nil
         _ = persist()
@@ -91,7 +96,18 @@ final class ROBCreditAutonomy: NSObject {
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
 
+    func waitForFrontCamera(_ id: UUID, reason: String, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard id == session else { return }
+        cameraRetryAt = now + 2
+        report("Waiting for the front camera. " + reason)
+    }
+
     func observe(scene: NSDictionary, at now: TimeInterval) -> Bool {
+        if let retryAt = cameraRetryAt {
+            guard now >= retryAt else { return false }
+            cameraRetryAt = nil
+            lastObservationAt = -.infinity
+        }
         let key = ["observation", "people_seen", "view_region"].map { String(describing: scene[$0] ?? "") }.joined(separator: "/")
         let elapsed = now - lastObservationAt
         guard elapsed >= 20 || (key != lastObservation && elapsed >= 2) else { return false }
@@ -142,7 +158,10 @@ final class ROBCreditAutonomy: NSObject {
         self.frameLatency = frameLatency
         let usageText = String(format: "Estimated %.3f of %.3f credits used.", estimatedSpend, allocation)
         let timing = frameLatency.map { " Frame to final reply \($0) ms." } ?? ""
-        if floorReached { stop("Credit session ended. " + usageText + timing) }
+        if testingOneFrame {
+            let cost = String(format: "Estimated %.6f credits.", lastCharge)
+            stop("One-frame test complete. " + cost + timing)
+        } else if floorReached { stop("Credit session ended. " + usageText + timing) }
         else { report(usageText + timing) }
         return true
     }

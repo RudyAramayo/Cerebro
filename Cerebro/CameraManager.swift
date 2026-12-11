@@ -640,13 +640,17 @@ final class CameraManager: NSObject, CameraManagerProtocol {
     private func applyCaptureConfiguration() {
         let resolution = calibrationCaptureOverride?.resolution ?? captureResolutionOverride
         let mode = calibrationCaptureOverride?.stereoMode ?? armTaskStereoModeOverride
-        if resolution != appliedCaptureResolutionOverride || mode != appliedStereoModeOverride {
-            appliedCaptureResolutionOverride = resolution; appliedStereoModeOverride = mode
-            // An actual hardware configuration restart owns a new native
-            // stream identity even when its K and image dimensions stay equal.
-            if wantsRunning, activeSource == .depthAIService { advanceDeliveryGeneration() }
+        let defaultResolution = ROBMLXRuntime.shared.mainCameraResolution
+        // Credit and recording demand can explicitly request the running default.
+        // Keep the override for later launches without interrupting this stream.
+        let restartDepth = (resolution ?? defaultResolution) != (appliedCaptureResolutionOverride ?? defaultResolution)
+            || mode != appliedStereoModeOverride
+        appliedCaptureResolutionOverride = resolution
+        appliedStereoModeOverride = mode
+        if restartDepth, wantsRunning, activeSource == .depthAIService {
+            advanceDeliveryGeneration()
         }
-        depthClient?.updateCaptureConfiguration(resolution: resolution, stereoMode: mode)
+        depthClient?.updateCaptureConfiguration(resolution: resolution, stereoMode: mode, restart: restartDepth)
         if let session = videoSession {
             session.beginConfiguration()
             let preset = Self.capturePreset(for: resolution)
@@ -1373,7 +1377,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             self.fallbackSequence &+= 1
             let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             let timestampNanoseconds: UInt64
-            if timestamp.isValid && timestamp.seconds >= 0 {
+            if timestamp.isNumeric && timestamp.seconds >= 0 && timestamp.seconds < Double(UInt64.max) / 1_000_000_000 {
                 timestampNanoseconds = UInt64(timestamp.seconds * 1_000_000_000)
             } else {
                 timestampNanoseconds = DispatchTime.now().uptimeNanoseconds
@@ -1383,9 +1387,22 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
                 sequence: self.fallbackSequence,
                 timestampNanoseconds: timestampNanoseconds,
                 rgbSampleBuffer: sampleBuffer,
-                alignedDepth: nil
+                alignedDepth: nil,
+                capturedAtMilliseconds: Self.captureMilliseconds(timestamp, clock: self.videoSession?.synchronizationClock)
             ), generation: ingressGeneration)
         }
+    }
+
+    /// AVFoundation timestamps belong to the capture session's synchronization
+    /// clock. Convert the exposure to host time before mapping it to Unix time.
+    /// An invalid timestamp never inherits a fresh receipt time.
+    private static func captureMilliseconds(_ stamp: CMTime, clock: CMClock?) -> Double? {
+        guard stamp.isNumeric, let clock else { return nil }
+        let host = CMClockGetHostTimeClock()
+        let exposure = CMSyncConvertTime(stamp, from: clock, to: host)
+        let age = CMTimeSubtract(CMClockGetTime(host), exposure).seconds
+        guard age.isFinite, age >= 0 else { return nil }
+        return (Date().timeIntervalSince1970 - age) * 1000
     }
 }
 
@@ -1452,12 +1469,12 @@ private final class DepthCameraServiceClient {
         }
     }
 
-    func updateCaptureConfiguration(resolution: String?, stereoMode: String?) {
+    func updateCaptureConfiguration(resolution: String?, stereoMode: String?, restart: Bool) {
         queue.async { [weak self] in
-            guard let self, self.captureResolutionOverride != resolution || self.captureStereoModeOverride != stereoMode else { return }
+            guard let self else { return }
             self.captureResolutionOverride = resolution
             self.captureStereoModeOverride = stereoMode
-            guard self.shouldLaunchPython, self.shouldRun else { return }
+            guard restart, self.shouldLaunchPython, self.shouldRun else { return }
             self.reconnectWorkItem?.cancel()
             self.reconnectWorkItem = nil
             self.cancelConnection()

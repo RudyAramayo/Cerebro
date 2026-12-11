@@ -100,6 +100,21 @@ enum RGBSampleFactory {
         }
     }
     static func run() throws {
+        let clock = CMClockGetHostTimeClock()
+        let start = CMClockGetTime(clock)
+        let oldPTS = CMTimeSubtract(start, CMTime(value: 3, timescale: 1))
+        let futurePTS = CMTimeAdd(start, CMTime(value: 3, timescale: 1))
+        guard let oldCapture = RGBSampleFactory.captureMilliseconds(oldPTS, clock: clock) else {
+            throw Failure.assertion("Valid capture time was discarded")
+        }
+        let ageMilliseconds = Date().timeIntervalSince1970 * 1000 - oldCapture
+        try require((2995...3300).contains(ageMilliseconds), "Delayed AVFoundation input acquired a fresh timestamp")
+        try require(RGBSampleFactory.captureMilliseconds(.invalid, clock: clock) == nil &&
+                    RGBSampleFactory.captureMilliseconds(.indefinite, clock: clock) == nil &&
+                    RGBSampleFactory.captureMilliseconds(start, clock: nil) == nil &&
+                    RGBSampleFactory.captureMilliseconds(futurePTS, clock: clock) == nil,
+                    "Unverifiable AVFoundation time must stay unavailable")
+        print("PASS: AVFoundation exposure preserves its age; invalid, absent and future timing rejected")
         let bytes: [UInt8] = [255, 0, 0, 0, 255, 0, 0, 0, 255,
                              10, 20, 30, 40, 50, 60, 70, 80, 90]
         guard let sample = RGBSampleFactory.makeRGBSampleBuffer(
@@ -275,9 +290,10 @@ def main():
             "private func previewVisibilityIsCurrent(",
         )
     )
-    factory = braced_declaration(SOURCE, "private static func makeRGBSampleBuffer(")
+    factory = "\n".join(braced_declaration(SOURCE, signature).replace("private static func", "static func", 1)
+                        for signature in ("private static func makeRGBSampleBuffer(", "private static func captureMilliseconds("))
     source = HARNESS.replace("// PRODUCTION_PREVIEW_METHODS", methods).replace(
-        "// PRODUCTION_SAMPLE_FACTORY", factory.replace("private static func", "static func", 1)
+        "// PRODUCTION_SAMPLE_FACTORY", factory
     )
     with tempfile.TemporaryDirectory(prefix="cerebro-preview-") as directory:
         path = Path(directory)

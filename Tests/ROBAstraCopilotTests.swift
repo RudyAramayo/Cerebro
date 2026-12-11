@@ -8,15 +8,24 @@ final class ROBLocalObservationStore {
     var ageMilliseconds = 0.0
     var afterSnapshot: (() -> Void)?
     static let jpeg = "/9j/Zml4dHVyZf/Z"
-    func snapshot(camera: String, includeDepth: Bool, maximumAge: Double, maximumVisualEdge: Int? = nil,
+    var nextError: Error?
+    func cancelFrontCapture(owner: UUID) {}
+    func captureFront(owner: UUID, maximumAge: Double, maximumVisualEdge: Int?,
                   completion: @escaping (Result<[String: Any], Error>) -> Void) {
-        precondition(camera == "front" && !includeDepth && maximumAge == 1200)
+        precondition(maximumAge == 1200)
         snapshots += 1
-        completion(.success(["camera": "front", "timestamp_kind": "sensor_capture",
-                             "captured_at_ms": Date().timeIntervalSince1970 * 1000 - ageMilliseconds,
-                             "jpeg_base64": Self.jpeg]))
+        if let error = nextError { nextError = nil; completion(.failure(error)); return }
+        let capture = Date().timeIntervalSince1970 * 1000 - ageMilliseconds
         afterSnapshot?()
+        completion(.success(["camera": "front", "timestamp_kind": "sensor_capture",
+                             "captured_at_ms": capture, "jpeg_base64": Self.jpeg]))
     }
+}
+
+/// For test agents detached from their login session's preferences service.
+/// Settings writes are visible to the next budget instance in this process.
+private final class InProcessFixtureDefaults: UserDefaults {
+    override func synchronize() -> Bool { true }
 }
 
 @main
@@ -40,7 +49,14 @@ enum ROBAstraCopilotTests {
             features[value] = false
         }
         var thread = UUID().uuidString
-        let mode = URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent
+        let child = URL(fileURLWithPath: CommandLine.arguments[0])
+        let mode = child.lastPathComponent
+        let frameTest = mode == "one-frame"
+        func record(_ event: String) {
+            let file = child.deletingLastPathComponent().appendingPathComponent("frame-wire-events")
+            let prior = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            try! (prior + event + "\n").write(to: file, atomically: true, encoding: .utf8)
+        }
         var turn = ""
         var utterance = ""
         func call(_ request: Int, _ callID: String, _ tool: String, _ arguments: Object, turnID: String? = nil) {
@@ -61,27 +77,33 @@ enum ROBAstraCopilotTests {
             case "initialize": reply([:])
             case "account/read": reply(["account": ["type": mode == "api-key" ? "apiKey" : "chatgpt"], "userId": "synthetic"])
             case "thread/unsubscribe":
-                precondition(mode == "credit" && args["threadId"] as? String == thread)
+                precondition((mode == "credit" || frameTest) && args["threadId"] as? String == thread)
                 thread = UUID().uuidString
                 reply(["status": "unsubscribed"])
             case "account/rateLimits/read":
-                precondition(mode == "credit" || mode == "unknown-balance")
-                let credits: Object = ["hasCredits": true, "unlimited": false, "balance": mode == "credit" ? "100" : "unknown"]
+                precondition(mode == "credit" || mode == "unknown-balance" || frameTest)
+                let credits: Object = ["hasCredits": true, "unlimited": false, "balance": mode == "unknown-balance" ? "unknown" : "100"]
                 reply(["rateLimits": ["credits": credits]])
             case "account/usage/read":
-                precondition(mode == "credit" && args["threadId"] as? String == thread)
+                precondition((mode == "credit" || frameTest) && args["threadId"] as? String == thread)
+                if frameTest { record("usage") }
                 reply(["threadUsage": ["threadId": thread, "estimatedUsageCreditsMicros": 450000]])
             case "config/read":
                 reply(["config": ["features": features, "web_search": "disabled", "forced_login_method": "chatgpt",
                                   "mcp_servers": ["external": ["enabled": true]]]])
             case "thread/start":
                 precondition((args["baseInstructions"] as? String)?.contains("Expressive head and attention") == true)
-                precondition((number == 0 || mode == "credit") && args["model"] as? String == "gpt-6.2-astra")
+                precondition((number == 0 || mode == "credit" || frameTest) && args["model"] as? String == "gpt-6.2-astra")
                 precondition(args["ephemeral"] as? Bool == true && args["sandbox"] as? String == "read-only")
                 let config = args["config"] as! Object, servers = config["mcp_servers"] as! Object
                 precondition((servers["external"] as! Object)["enabled"] as? Bool == false)
                 let tools = args["dynamicTools"] as! [Object]
-                precondition(tools.contains { $0["name"] as? String == "front_view" })
+                if frameTest {
+                    precondition(tools.isEmpty)
+                    record("restricted-thread")
+                } else {
+                    precondition(tools.contains { $0["name"] as? String == "front_view" })
+                }
                 reply(["thread": ["id": thread], "model": "gpt-6.2-astra", "modelProvider": "openai",
                        "sandbox": ["type": "readOnly", "networkAccess": false]])
             case "mcpServerStatus/list":
@@ -92,6 +114,19 @@ enum ROBAstraCopilotTests {
                 let items = args["input"] as! [Object]
                 utterance = items.last!["text"] as! String
                 precondition(args["threadId"] as? String == thread)
+                if frameTest {
+                    precondition(number == 1 && args["effort"] as? String == "ultra")
+                    precondition(args["model"] as? String == "gpt-6.2-astra")
+                    precondition(items.compactMap { $0["type"] as? String } == ["text", "image", "text"])
+                    precondition(items[1]["url"] as? String == "data:image/jpeg;base64," + ROBLocalObservationStore.jpeg)
+                    precondition(items[0]["text"] as? String != nil && utterance.hasPrefix("Describe one visible object"))
+                    let prompt = items.compactMap { $0["text"] as? String }.joined()
+                    precondition(!prompt.contains("fixture-prior-dialogue") && !prompt.contains("Cerebro historical conversation checkpoint"))
+                    record("image-turn")
+                    reply(["turn": ["id": turn]])
+                    call(605, "unsolicited-robot-control", "arm_control", ["command": "prepare"])
+                    continue
+                }
                 if mode == "credit" {
                     precondition(args["effort"] as? String == "ultra")
                     precondition(items.filter { $0["type"] as? String == "image" }.count == 1)
@@ -146,6 +181,14 @@ enum ROBAstraCopilotTests {
             case nil:
                 let result = packet["result"] as! Object
                 switch id {
+                case 605:
+                    let items = result["contentItems"] as! [Object]
+                    precondition(frameTest && result["success"] as? Bool == false && items.count == 1)
+                    let body = try! JSONSerialization.jsonObject(with: Data((items[0]["text"] as! String).utf8)) as! Object
+                    precondition(body["status"] as? String == "rejected" &&
+                                 body["detail"] as? String == "Robot controls are unavailable during a camera test.")
+                    record("native-call-rejected")
+                    done("A synthetic green cup is visible.")
                 case 601:
                     precondition(result["success"] as? Bool == false)
                     call(602, "new-quote", "front_view", ["request_quote":"these colors match"])
@@ -322,7 +365,8 @@ enum ROBAstraCopilotTests {
 
     static func verifyCreditTransport(_ executable: URL) {
         let suite = "CerebroCreditFixture-" + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults: UserDefaults = CommandLine.arguments.contains("--in-process-defaults")
+            ? InProcessFixtureDefaults(suiteName: suite)! : UserDefaults(suiteName: suite)!
         let budget = ROBCreditAutonomy(defaults: defaults)
         budget.configure(percent: 1, task: "", nextLaunch: true)
         let resumed = ROBCreditAutonomy(defaults: defaults)
@@ -356,14 +400,65 @@ enum ROBAstraCopilotTests {
                 let blocked = transport("unknown-balance")
                 blocked.send("Observe", includeFrontCamera: true, tool: tool) { reason in
                     precondition(reason.contains("numeric credit balance") && !resumed.active)
-                    defaults.removePersistentDomain(forName: suite)
-                    try! FileManager.default.removeItem(at: dir)
-                    print("Astra fixtures passed, including Ultra image turns, warm rotation, account changes, unknown balance, one-shot launch, credit attribution and cutoff.")
-                    exit(0)
+                    verifyOneFrameTest(transport("one-frame"), budget: resumed, directory: dir) {
+                        defaults.removePersistentDomain(forName: suite)
+                        try! FileManager.default.removeItem(at: dir)
+                        print("Astra fixtures passed, including Ultra image turns, warm rotation, account changes, unknown balance, one-shot launch, credit attribution and cutoff.")
+                        exit(0)
+                    }
                 }
             }
         }
-        run(1)
+        let failure = "Camera frame is stale; timestamps are never refreshed."
+        ROBLocalObservationStore.shared.nextError = NSError(domain: "fixture", code: 1,
+                                                            userInfo: [NSLocalizedDescriptionKey: failure])
+        app.send("Observe", includeFrontCamera: true, voiceContext: ["source": "autonomous_camera"], tool: tool) { answer in
+            precondition(answer == "WAIT" && resumed.session == session && resumed.status.contains(failure))
+            precondition(resumed.estimatedSpend == 0 && resumed.frameLatency == nil)
+            let now = ProcessInfo.processInfo.systemUptime
+            precondition(!resumed.observe(scene: [:], at: now + 1))
+            precondition(resumed.observe(scene: [:], at: now + 2.1))
+            run(1)
+        }
+    }
+
+    static func verifyOneFrameTest(_ app: ROBAstraCopilot, budget: ROBCreditAutonomy, directory: URL,
+                                   completion: @escaping () -> Void) {
+        let store = ROBLocalObservationStore.shared
+        let history = ROBCopilotHistory(directory: directory)
+        try! history.append(id: UUID(), operatorText: "fixture-prior-dialogue", reply: "A prior reply.", account: "synthetic")
+        let baseline = store.snapshots
+        store.ageMilliseconds = 80
+        let events = directory.appendingPathComponent("frame-wire-events")
+        func wireEvents() -> [String] {
+            (try! String(contentsOf: events, encoding: .utf8)).split(separator: "\n").map(String.init)
+        }
+        let accepted = ["restricted-thread", "image-turn", "native-call-rejected", "usage"]
+        app.testOneFrame(percent: 5) { answer in
+            precondition(answer == "A synthetic green cup is visible." && store.snapshots == baseline + 1)
+            precondition(wireEvents() == accepted)
+            precondition(!app.busy && !budget.active && !budget.queued && !budget.testingOneFrame)
+            precondition(abs(budget.estimatedSpend - 0.45) < 0.000001)
+            guard let latency = budget.frameLatency, latency >= 80 else { fatalError("Missing exposure-to-answer latency") }
+            precondition(budget.status == "One-frame test complete. Estimated 0.450000 credits. Frame to final reply \(latency) ms.")
+            let checkpoint = try! history.recall(account: "synthetic")!
+            precondition(checkpoint.contains("fixture-prior-dialogue") && !checkpoint.contains(answer))
+            let failure = "No live front-camera frame arrived."
+            store.nextError = NSError(domain: "fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: failure])
+            app.testOneFrame(percent: 5) { message in
+                precondition(message == failure && budget.status == failure)
+                precondition(store.snapshots == baseline + 2 && wireEvents() == accepted + ["restricted-thread"])
+                precondition(!app.busy && !budget.active && !budget.queued && !budget.testingOneFrame)
+                precondition(budget.estimatedSpend == 0 && budget.frameLatency == nil && budget.lastSettledSession == nil)
+                app.cancel()
+                print("PASS one-frame test: one Ultra image turn, no restored dialogue, native call refused, one metered latency receipt; missing frame ends without inference or charge")
+                completion()
+            }
+        }
+        precondition(app.busy && budget.active && budget.testingOneFrame)
+        app.testOneFrame(percent: 50) { busy in
+            precondition(busy.contains("Finish the current turn") && budget.percent == 5)
+        }
     }
 
     static func verifyAuthenticationAndScope(_ executable: URL) {

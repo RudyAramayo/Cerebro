@@ -2,7 +2,7 @@
 
 ## ChatGPT Copilot
 
-The December 10 development build opens **ChatGPT Copilot** on launch. Under **Autonomous camera**, enter a percentage of remaining Codex credits and choose **Start now** or **Start next launch**. Astra Ultra can observe, ask questions and propose supported native actions for the task. Usage settles between turns, so the final turn can exceed the threshold. See the [illustrated autonomous camera guide](docs/chatgpt-copilot.md#start-an-autonomous-camera-session).
+The December 10 development build opens **ChatGPT Copilot** on launch. Under **Autonomous camera**, enter a percentage of remaining Codex credits and choose **Start now** or **Start next launch**. Astra Ultra can observe, ask questions and propose supported native actions for the task. Usage settles between turns, so the final turn can exceed the threshold. See the [illustrated autonomous camera guide](docs/chatgpt-copilot.md#start-an-autonomous-camera-session). Use [Test one frame](docs/chatgpt-copilot.md#test-one-front-camera-frame) to measure a stationary sample’s time and estimated credit cost. If a visual turn ends before Astra receives an image, see [Recover a missing front-camera frame](docs/chatgpt-copilot.md#recover-a-missing-front-camera-frame).
 
 The development build sends operator commands to GPT-6.2 Astra through a local Codex installation signed in with ChatGPT. Say **“Hey Rob”**, listen for **“Listening,”** and give your request. You can also say **“Hey Rob, turn your head around as far as you can”** in one sentence. Continue without repeating the wake phrase until you say **“stop listening”** or the conversation has been idle for 45 seconds. **Window → ChatGPT Copilot** shows the voice state and accepts typed requests. Copilot opens while the Messages AI Bridge checks its own Automation access. If Cerebro is missing from the macOS Speech Recognition list, open **Voice commands → Set Up Voice Input** in that window. On the affected robot Mac, signing out and back in restored the existing grant. Copilot then reported ready and its on-device recognizer received microphone audio. [Voice setup and recovery](docs/chatgpt-copilot.md#set-up-voice-input-on-this-mac).
 
@@ -353,7 +353,7 @@ Foundation Models in Show mode, approved arm cues, and bounded Gemini loiter
 commands. Physical chess and whole-body choreography still depend on the
 calibration now in progress.
 
-The current development build retires Gemini Live and OpenAI Realtime. Operator text uses the [ChatGPT Copilot](docs/chatgpt-copilot.md). On-device Apple Speech supplies addressed transcripts. Background stage and social prompts use the existing local conversation path. **Run Offline** plays authored show cues and **Run Local** uses the configured local stage director. The [Gemini protocol reference](docs/gemini-robotics-live.md) records behavior in earlier builds.
+The development build includes an operator-started [Gemini Live one-frame comparison](docs/chatgpt-copilot.md#compare-with-gemini-live). Operator text uses the [ChatGPT Copilot](docs/chatgpt-copilot.md). On-device Apple Speech supplies addressed transcripts. Background stage and social prompts use the existing local conversation path. **Run Offline** plays authored show cues and **Run Local** uses the configured local stage director. The [Gemini protocol reference](docs/gemini-robotics-live.md) records behavior in earlier builds.
 
 The robot/controller control plane now defaults to `_robctl._udp`: a reliable
 QUIC stream over UDP with TLS 1.3, an exactly pinned Cerebro certificate, and a

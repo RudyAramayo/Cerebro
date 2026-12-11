@@ -27,13 +27,27 @@ import AVFoundation
 import CryptoKit
 enum CameraRole {case face,belly}
 enum CameraSource {case depthAIService}
+final class ROBMLXRuntime {
+    static let shared = ROBMLXRuntime()
+    var mainCameraResolution = "1280x720"
+}
 struct CameraInertialObservation:Sendable {}
 /* GEOMETRY */
 /* INTRINSICS */
 /* GATE */
 final class Client {
     var calls:[(String?,String?)]=[]
-    func updateCaptureConfiguration(resolution:String?,stereoMode:String?) {calls.append((resolution,stereoMode))}
+    let queue=DispatchQueue(label:"test.depth.client")
+    var captureResolutionOverride:String?
+    var captureStereoModeOverride:String? {didSet {calls.append((captureResolutionOverride,captureStereoModeOverride))}}
+    var shouldLaunchPython=true,shouldRun=true
+    var reconnectWorkItem:DispatchWorkItem?
+    var pythonRelaunchAttempt=0,launches=0
+    func cancelConnection() {}
+    func stopPythonProcess() {}
+    func launchPythonProcess() {launches += 1}
+    func connectIfPossible() {}
+    /* UPDATE_CHILD */
 }
 final class Manager {
     let role:CameraRole
@@ -48,7 +62,7 @@ final class Manager {
     var depthClient:Client?=Client()
     var videoSession:AVCaptureSession?
     init(_ role:CameraRole = .face){self.role=role}
-    func settle(){sessionQueue.sync{}}
+    func settle(){sessionQueue.sync{};depthClient?.queue.sync{}}
     /* MANAGER_METHODS */
 }
 enum ROBGhostMotionError:Error {case blocked(String)}
@@ -111,6 +125,25 @@ final class Identity {
 @main enum Fixtures {
     @MainActor static func main()async throws {
         let manager=Manager(),a=UUID(),b=UUID()
+        ROBMLXRuntime.shared.mainCameraResolution="640x400"
+        let credit=Manager(),worker=credit.depthClient!
+        credit.setArmTaskCaptureConfiguration(resolution:"640x400",stereoMode:nil);credit.settle()
+        precondition(credit.generationChanges==0 && worker.launches==0 && worker.captureResolutionOverride=="640x400",
+            "Starting credit demand at the running front resolution interrupted the live camera")
+        credit.setArmTaskCaptureConfiguration(resolution:nil,stereoMode:nil);credit.settle()
+        precondition(credit.generationChanges==0 && worker.launches==0 && worker.captureResolutionOverride==nil,
+            "Ending a matching demand restarted the worker or retained the override")
+        credit.setArmTaskCaptureConfiguration(resolution:"640x400",stereoMode:nil);credit.settle()
+        ROBMLXRuntime.shared.mainCameraResolution="1280x720"
+        credit.setArmTaskCaptureConfiguration(resolution:nil,stereoMode:nil);credit.settle()
+        precondition(credit.generationChanges==1 && worker.launches==1,
+            "Releasing the override did not return to a changed operator resolution")
+        credit.setArmTaskCaptureConfiguration(resolution:"640x400",stereoMode:nil);credit.settle()
+        precondition(credit.generationChanges==2 && worker.launches==2,
+            "Credit demand for a different resolution must reconfigure the front camera once")
+        credit.setCalibrationCaptureOverride(token:a,resolution:"640x400",stereoMode:"standard");credit.settle()
+        precondition(credit.generationChanges==3 && worker.launches==3,
+            "Explicit stereo calibration lost its distinct acquisition generation")
         manager.setCaptureResolutionOverride("1920x1080");manager.settle()
         manager.setCalibrationCaptureOverride(token:a,resolution:"640x400",stereoMode:"near_field");manager.settle()
         precondition(manager.depthClient!.calls.last!.0=="640x400" && manager.depthClient!.calls.last!.1=="near_field")
@@ -301,6 +334,7 @@ final class Identity {
 }
 '''
 harness=harness.replace('/* MANAGER_METHODS */',manager_methods)
+harness=harness.replace('/* UPDATE_CHILD */',braced_declaration(manager,'    func updateCaptureConfiguration('))
 harness=harness.replace('/* GEOMETRY */',braced_declaration(manager,'struct CameraDepthRGBGeometryCorrespondence:'))
 harness=harness.replace('/* INTRINSICS */',braced_declaration(manager,'struct CameraRuntimeCalibration:')+'\n'+braced_declaration(manager,'struct CameraIntrinsics:'))
 harness=harness.replace('/* GATE */',braced_declaration(controller,'struct ROBFixedHeadCaptureFrameGate'))

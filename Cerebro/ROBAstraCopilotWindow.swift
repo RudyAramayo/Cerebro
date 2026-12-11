@@ -30,6 +30,10 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
     private let percentField = NSTextField(string: "")
     private let taskField = NSTextField(string: "")
     private let startCamera = NSButton(title: "Start now", target: nil, action: nil)
+    private let testCamera = NSButton(title: "Test one frame", target: nil, action: nil)
+    private let geminiTest = NSButton(title: "Test Gemini Live", target: nil, action: nil)
+    private let geminiResult = NSTextField(wrappingLabelWithString: "One still to Google. Gemini API billing is separate.")
+    private var waitingForGemini = false
     private let queueCamera = NSButton(title: "Start next launch", target: nil, action: nil)
     private let endCamera = NSButton(title: "End allocation", target: nil, action: nil)
     private let creditStatus = NSTextField(wrappingLabelWithString: "")
@@ -104,6 +108,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(updateVoiceStatus), name: .init("ROBCopilotVoiceStatusChanged"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateCreditStatus), name: ROBCreditAutonomy.changed, object: allocation)
         NotificationCenter.default.addObserver(self, selector: #selector(returnedToApp), name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(cancelGeminiTest), name: .init("ROBAstraCopilotOperatorStop"), object: nil)
         updateCreditStatus()
         updateVoiceStatus()
         window.center()
@@ -170,18 +175,52 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
 
     @objc private func endAllocation() {
         let wasActive = allocation.active
+        let wasTesting = allocation.testingOneFrame
         allocation.stop("Allocation ended. Choose Start now or Start next launch to begin again.")
-        if wasActive { stopRobot() }
+        if wasTesting { cancel() } else if wasActive { stopRobot() }
+    }
+
+    @objc private func testFrame() {
+        guard pending == nil, !waitingForGemini else { return }
+        let percent = Int(percentField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        ROBAstraCopilot.shared.testOneFrame(percent: percent) { [weak self] answer in
+            self?.append("Camera test", answer)
+        }
+    }
+
+    @objc private func testGeminiFrame() {
+        if waitingForGemini { cancelGeminiTest(); return }
+        guard pending == nil, !allocation.active, !allocation.queued, !ROBAstraCopilot.shared.busy else {
+            geminiResult.stringValue = "Finish the current Astra turn or allocation before testing Gemini Live."
+            return
+        }
+        waitingForGemini = true
+        geminiResult.stringValue = "Connecting to Google for one front-camera frame…"
+        updateCreditStatus()
+        ROBGeminiFrameTest.shared.begin(prompt: ROBAstraCopilot.frameTestPrompt) { [weak self] receipt in
+            guard let self else { return }
+            self.waitingForGemini = false
+            self.geminiResult.stringValue = receipt
+            self.updateCreditStatus()
+        }
+    }
+
+    @objc private func cancelGeminiTest() {
+        if waitingForGemini { ROBGeminiFrameTest.shared.cancel() }
     }
 
     @objc private func updateCreditStatus() {
         creditStatus.stringValue = allocation.status
-        let editable = !allocation.active && !allocation.queued
+        let editable = !allocation.active && !allocation.queued && !waitingForGemini
         startCamera.isEnabled = editable
+        testCamera.isEnabled = editable && pending == nil
+        geminiTest.title = waitingForGemini ? "Cancel Gemini test" : "Test Gemini Live"
+        geminiTest.isEnabled = waitingForGemini || (editable && pending == nil)
         queueCamera.isEnabled = editable
         percentField.isEnabled = editable
         taskField.isEnabled = editable
-        endCamera.isEnabled = !editable
+        endCamera.isEnabled = allocation.active || allocation.queued
+        updateControls()
     }
 
     private func buildInterface() {
@@ -231,14 +270,24 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         taskField.placeholderString = "Optional task • leave empty to observe and talk"
         taskField.setAccessibilityLabel("Autonomous task")
         taskField.stringValue = allocation.task
-        let controls = NSStackView(views: [percentField, budgetLabel, startCamera, queueCamera, endCamera])
+        let budgetControls = NSStackView(views: [percentField, budgetLabel])
+        let controls = NSStackView(views: [testCamera, startCamera, queueCamera, endCamera])
+        testCamera.target = self
+        testCamera.action = #selector(testFrame)
+        testCamera.toolTip = "Send one front-camera still to Astra Ultra and measure reply time and estimated credits. Robot controls are disabled for this test."
+        geminiTest.target = self
+        geminiTest.action = #selector(testGeminiFrame)
+        geminiTest.toolTip = "Send one front-camera still to Google with your Gemini API key. Measure first audio and complete reply. No microphone or robot controls."
+        geminiResult.setAccessibilityLabel("Gemini test status")
+        geminiResult.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let geminiRow = NSStackView(views: [geminiTest, geminiResult])
         for button in [startCamera, queueCamera] { button.target = self; button.action = #selector(applyAllocation(_:)) }
         endCamera.target = self
         endCamera.action = #selector(endAllocation)
-        let disclosure = NSTextField(wrappingLabelWithString: "Shares fresh front-camera stills with Astra Ultra. Usage is checked between turns. The last turn can exceed the selected percentage.")
+        let disclosure = NSTextField(wrappingLabelWithString: "Test one frame measures one Astra Ultra reply. Start now runs repeated observations. Usage is charged per turn and the last turn can exceed the selected budget.")
         disclosure.textColor = .secondaryLabelColor
         creditStatus.setAccessibilityLabel("Autonomous camera status")
-        let stack = NSStackView(views: [title, introduction, autonomyTitle, disclosure, taskField, controls, creditStatus, voiceControls, voiceStatus, history, commandLabel, input, includeCamera, actions, status])
+        let stack = NSStackView(views: [title, introduction, autonomyTitle, disclosure, taskField, budgetControls, controls, creditStatus, geminiRow, voiceControls, voiceStatus, history, commandLabel, input, includeCamera, actions, status])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -254,6 +303,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
             taskField.widthAnchor.constraint(equalTo: stack.widthAnchor),
             disclosure.widthAnchor.constraint(equalTo: stack.widthAnchor),
             creditStatus.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            geminiRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             introduction.widthAnchor.constraint(equalTo: stack.widthAnchor),
             voiceStatus.widthAnchor.constraint(equalTo: stack.widthAnchor),
             history.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -295,7 +345,9 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
     }
 
     private func updateControls() {
-        submit.isEnabled = (pending == nil || commandRequestsStop) && !command.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        testCamera.isEnabled = pending == nil && !waitingForGemini && !allocation.active && !allocation.queued
+        geminiTest.isEnabled = waitingForGemini || testCamera.isEnabled
+        submit.isEnabled = ((pending == nil && !waitingForGemini) || commandRequestsStop) && !command.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         interrupt.isEnabled = pending != nil
     }
 
@@ -330,7 +382,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
             return
         }
         let text = command.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard pending == nil, !text.isEmpty else { return }
+        guard pending == nil, !waitingForGemini, !text.isEmpty else { return }
         let camera = includeCamera.state == .on
         let token = UUID()
         pending = token

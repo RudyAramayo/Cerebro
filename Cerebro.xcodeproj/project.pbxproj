@@ -156,6 +156,7 @@
 		D4CFB7D22287C81300F2403A /* JoinWifiTaskController.m in Sources */ = {isa = PBXBuildFile; fileRef = D4CFB7D02287C81200F2403A /* JoinWifiTaskController.m */; };
 		D4CFB7D42287F01100F2403A /* CoreML.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D4CFB7D32287F01100F2403A /* CoreML.framework */; };
 		D4E000022F00000100000001 /* GeminiRoboticsProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E000012F00000100000001 /* GeminiRoboticsProtocol.swift */; };
+		9F9C1C082AF58F001EAA7002 /* ROBGeminiFrameTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F9C1C082AF58F001EAA7001 /* ROBGeminiFrameTest.swift */; };
 		C0B004022F4C000400000001 /* ROBNewsSearchService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B004012F4C000400000001 /* ROBNewsSearchService.swift */; };
 		C0B00A022F4C000A00000001 /* ROBWeatherSearchService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B00A012F4C000A00000001 /* ROBWeatherSearchService.swift */; };
 		C0B00B022F4C000B00000001 /* ROBMessagesCurrentInformationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B00B012F4C000B00000001 /* ROBMessagesCurrentInformationService.swift */; };
@@ -476,6 +477,7 @@
 		D4CFB7D12287C81200F2403A /* JoinWifiTaskController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = JoinWifiTaskController.h; sourceTree = "<group>"; };
 		D4CFB7D32287F01100F2403A /* CoreML.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreML.framework; path = System/Library/Frameworks/CoreML.framework; sourceTree = SDKROOT; };
 		D4E000012F00000100000001 /* GeminiRoboticsProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeminiRoboticsProtocol.swift; sourceTree = "<group>"; };
+		9F9C1C082AF58F001EAA7001 /* ROBGeminiFrameTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBGeminiFrameTest.swift; sourceTree = "<group>"; };
 		C0B004012F4C000400000001 /* ROBNewsSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBNewsSearchService.swift; sourceTree = "<group>"; };
 		C0B00A012F4C000A00000001 /* ROBWeatherSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBWeatherSearchService.swift; sourceTree = "<group>"; };
 		C0B00B012F4C000B00000001 /* ROBMessagesCurrentInformationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBMessagesCurrentInformationService.swift; sourceTree = "<group>"; };
@@ -761,6 +763,7 @@
 				B09B09160000000000000008 /* rob-captured-colors.png */,
 				B09B09160000000000000006 /* rob-captured.bin */,
 				D4E000012F00000100000001 /* GeminiRoboticsProtocol.swift */,
+				9F9C1C082AF58F001EAA7001 /* ROBGeminiFrameTest.swift */,
 				C0B004012F4C000400000001 /* ROBNewsSearchService.swift */,
 				C0B00A012F4C000A00000001 /* ROBWeatherSearchService.swift */,
 				C0B00B012F4C000B00000001 /* ROBMessagesCurrentInformationService.swift */,
@@ -1239,6 +1242,7 @@
 				D4A38F411FFB2AED00092A46 /* AppDelegate.m in Sources */,
 				D49D755B27FFD1BF00142E26 /* AutoNetDataTransferProtocol.swift in Sources */,
 				D4E000022F00000100000001 /* GeminiRoboticsProtocol.swift in Sources */,
+				9F9C1C082AF58F001EAA7002 /* ROBGeminiFrameTest.swift in Sources */,
 				C0B004022F4C000400000001 /* ROBNewsSearchService.swift in Sources */,
 				C0B00A022F4C000A00000001 /* ROBWeatherSearchService.swift in Sources */,
 				C0B00B022F4C000B00000001 /* ROBMessagesCurrentInformationService.swift in Sources */,

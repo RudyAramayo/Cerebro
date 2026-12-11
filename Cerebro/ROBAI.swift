@@ -298,10 +298,13 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
     @objc(pollCreditCameraWithReply:)
     @MainActor func pollCreditCamera(reply: @escaping (String) -> Void) {
         let budget = ROBCreditAutonomy.shared
-        guard let id = budget.session, !ROBAstraCopilot.shared.busy else { return }
+        guard let id = budget.session, !budget.testingOneFrame, !ROBAstraCopilot.shared.busy else { return }
         let camera = ROBLocalObservationStore.shared.statistics()["front"] as? [String: Any]
         guard let age = camera?["age_ms"] as? Double, (0...1200).contains(age) else {
-            budget.report("Waiting for a fresh front-camera frame. Check the front camera and its capture setting."); return
+            if !budget.status.hasPrefix("Waiting for the front camera.") {
+                budget.report("Waiting for a fresh front-camera frame. Check the front camera’s power and connection.")
+            }
+            return
         }
         let scene = ROBCopilotRoomAttention.sceneStatus()
         guard budget.observe(scene: scene, at: ProcessInfo.processInfo.systemUptime) else { return }
