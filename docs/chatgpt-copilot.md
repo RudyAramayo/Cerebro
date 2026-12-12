@@ -197,7 +197,7 @@ For a forecast or publisher headlines, see [Ask for weather and news by voice](#
 
 1. Start with **“Rob”** and ask your question or give an instruction in the same sentence, for example **“Rob, tell me a story”** or **“Rob, what can you do?”** You can also say **“Rob”** on its own, wait for **“Listening,”** then give the request. **“Hey Rob”** still works. In standby, a mention in **“I asked Rob”** or a name such as **“Robert”** leaves the conversation closed. Head attention can begin with your next request. [If ROB misses your follow-up](#if-rob-misses-your-follow-up), check the voice status.
 2. After Cerebro answers, continue in your own words. You can say **“Say hello to Sam”**, **“Look over here,”** or **“What color is the card I’m holding?”** You can leave the Copilot window closed.
-3. Say **“stop listening”** or **“end conversation”** to close dialogue and end room attention. The Mac stays awake. An open conversation also returns to standby after 45 seconds without a new request. The timer pauses while Astra works and speaks. Say **“Rob”** to start again. **“ROB stop”** requests an immediate robot hold. If the speech recognizer hears only **“stop”** first, Cerebro also requests a hold and ends the conversation. For a conversation-only close, say **“end conversation.”** To put the Mac to sleep, use the spoken power command below.
+3. Say **“stop listening”** or **“end conversation”** to close dialogue and end room attention. The Mac stays awake. An open conversation also returns to standby after 45 seconds without a new request. The timer pauses while Astra works and speaks. Say **“Rob”** to start again, or [ask another question during a visit](#ask-another-question-during-a-visit). **“ROB stop”** requests an immediate robot hold. If the speech recognizer hears only **“stop”** first, Cerebro also requests a hold and ends the conversation. For a conversation-only close, say **“end conversation.”** To put the Mac to sleep, use the spoken power command below.
 
 ![The Voice commands area shows that the open conversation is listening for a request.](images/chatgpt-copilot/command.webp)
 
@@ -283,17 +283,41 @@ In a December 11 workshop check, a single pan command shifted 57 stationary back
 
 *This isolated Copilot panel shows what ROB says when a visitor answers his greeting.*
 
-3. **Keep talking after his reply.** When **Voice commands** displays **Listening for your next request**, you can say **“What’s the weather in Pasadena California?”** The usual 45-second conversation window applies. Spoken weather and news use their online providers. For another comment or question immediately after **“Hello!”**, ROB uses an on-device text model. That first unaddressed reply uses no AI credits, includes no camera image, and requests no motion. Named requests and later ordinary turns can use Astra credits. Movement requests follow the [spoken approval and hardware checks](#4-approve-a-task-movement).
+3. **Keep talking after his reply.** When **Voice commands** displays **Listening for your next request**, you can say **“What’s the weather in Pasadena California?”** An open conversation accepts follow-ups for 45 seconds after ROB finishes speaking. During a visitor exchange, general replies without his name use the on-device text model. Spoken weather and news use their online providers. A visitor turn sends no camera image, uses no Astra credits and requests no motion. Addressing ROB by name can start a regular Astra turn. Movement requests follow the [spoken approval and hardware checks](#4-approve-a-task-movement).
 
 ![Greet people on sight is checked. Voice commands says Listening for your next request.](images/chatgpt-copilot/social-greeting-followup.webp)
 
 *When this status appears, ask a question in your own words. This is a simulated listening state.*
 
-4. **If ROB stays quiet**, open **Window → ChatGPT Copilot** and look under **Voice commands**. After the ten-second greeting window, start a new request with **“Rob,”** for example **“Rob, what’s the weather?”** If there is still no accepted request in **Main AI**, [check the microphone and recognition status](#check-a-silent-voice-request).
+4. **If ROB stays quiet**, open **Window → ChatGPT Copilot** and look under **Voice commands**. During the same visit, you can [ask another question after a pause](#ask-another-question-during-a-visit). You can also say **“Rob, what’s the weather?”** in one sentence. If there is still no accepted request in **Main AI**, [check the microphone and recognition status](#check-a-silent-voice-request).
+
+### Ask another question during a visit
+
+1. In **Window → ChatGPT Copilot → Voice commands**, turn on **Greet people on sight** and wait for ROB to say **“Hello!”** If you miss the first ten seconds, or the conversation pauses after 45 seconds of silence, stay in view of the front camera and ask a question in your own words. Try **“Why are clouds white?”** When a conversation pauses during a visit, look for **Conversation paused. You can still ask a question while in view.**
+
+![Voice commands shows Greet people on sight selected and says the conversation is paused and you can still ask a question while in view.](images/chatgpt-copilot/visitor-questions-paused.webp)
+
+*After a pause, a visitor can start with a question. This native panel shows a simulated visit.*
+
+2. Anyone in the group can ask. The camera checks whether someone is still present. ROB does not identify who spoke. An accepted conversational turn while someone is in view starts another five-minute interval. A question can resume the exchange during that interval. After five quiet minutes, start with **“Rob”** again. **“End conversation”** closes the visit explicitly.
+
+![The Main AI transcript shows “What’s the weather?” and ROB asking for a city or postal code.](images/chatgpt-copilot/visitor-questions-weather.webp)
+
+*Check the blue bubble for the words ROB accepted and the purple bubble for his answer. This example uses a synthetic question and the weather service’s location prompt.*
+
+3. If ROB heard the question but you missed the answer, look in **Main AI**. When the speaker is busy or the microphone is still picking up someone’s words, Cerebro holds the existing answer for up to 45 seconds. If it still cannot speak, **Voice commands** points you to the transcript. A new addressed turn supersedes an old reply. [Read a complete Main AI reply](#read-a-complete-main-ai-reply).
+
+![Voice commands says the speaker was busy and directs you to the conversation window for the reply.](images/chatgpt-copilot/visitor-questions-speaker.webp)
+
+*This example shows the status when ROB already has an answer and cannot play it. Read it in Main AI.*
 
 ### If ROB misses your follow-up
 
-1. In **Window → ChatGPT Copilot**, say **“Hey Rob.”** Let **“Listening”** finish. Under **Voice commands**, look for **Listening for your next request.** Say **“Look over at me.”** The main window’s **Main AI** transcript shows the words Cerebro accepted.
+1. In **Window → ChatGPT Copilot**, say **“Rob”** or **“Hey Rob.”** Wait for **“Listening”** to finish, then ask your question. The 45-second listening period begins when the acknowledgement finishes and the microphone is ready. If the speaker or microphone stays busy for three seconds, **Voice commands** asks you to say **“Rob”** again. You can also give his name and your question together. Check **Main AI** for the words Cerebro accepted.
+
+![Voice commands says the speaker was busy and asks the operator to say Rob again.](images/chatgpt-copilot/visitor-questions-wake.webp)
+
+*If ROB could not say “Listening,” wait for a quiet moment and say his name again. This native panel shows a simulated busy speaker.*
 
 2. If 45 seconds pass without an accepted first request, **Voice commands** shows a retry. When voice is ready and idle, ROB says the retry once. It stays quiet if you are already speaking or the conversation has had a reply. Say **“Rob, look over at me”** in one sentence. If the microphone wasn’t ready, select **Set Up Voice Input**. If the status says input was interrupted, let recognition restart, then repeat the whole sentence.
 
@@ -500,6 +524,8 @@ In a separate two-turn test with a real signed-in Astra session and simulated ro
 December 11, 2026 speech diagnostics. The two terminal excerpts show output from Cerebro’s status command with a simulated local bridge response. Both examples use invented microphone and recognition readings. The filming illustrations use the native Astra Copilot settings panel with simulated group verification. The Messages permissions panel and service cards were rendered from Cerebro’s native UI with isolated example states.
 
 Main AI transcript · December 11, 2026 development build. The message and reply screenshots show native AppKit controls with a synthetic question and checklist. The earlier-build capture uses the same checklist to show where the text was clipped.
+
+Visitor questions after a pause · December 11, 2026 development build. The Voice commands and Main AI illustrations use native AppKit views, simulated presence and speaker states, and an offline weather example.
 
 Visitor replies · December 11, 2026 development build. The hello, local reply and open listening illustrations use Cerebro’s native Copilot window with simulated visitor and microphone events. The city-and-state forecast and missing-location examples use synthetic geocoding responses.
 

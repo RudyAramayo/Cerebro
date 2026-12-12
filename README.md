@@ -8,7 +8,7 @@ The development build sends operator commands to GPT-6.2 Astra through a local C
 
 The main window’s **Main AI** panel keeps long replies readable when you resize the conversation. Scroll inside it to reach the end of a message. [Read a complete Main AI reply](docs/chatgpt-copilot.md#read-a-complete-main-ai-reply).
 
-With **Greet people on sight** enabled, answer ROB’s **“Hello!”** in your own words within ten seconds after he finishes. You can ask a question directly or say **“Hi”** for a local greeting. ROB handles an ordinary first reply without his name using an on-device text model. [Answer a visitor greeting](docs/chatgpt-copilot.md#answer-a-visitor-greeting).
+With **Greet people on sight** enabled, answer ROB’s **“Hello!”** in your own words within ten seconds after he finishes. You can ask a question directly or say **“Hi”** for a local greeting. ROB handles an ordinary first reply without his name using an on-device text model. [Answer a visitor greeting](docs/chatgpt-copilot.md#answer-a-visitor-greeting). During the same visit, anyone in view can ask another question after a pause. An accepted turn renews the five-minute interval. [Ask another question during a visit](docs/chatgpt-copilot.md#ask-another-question-during-a-visit).
 
 Spoken weather and news requests use Cerebro’s dedicated provider lookups. Say **“Rob, what’s the weather?”** and answer with a city and state in your own words, such as **“Pasadena California,”** or ask **“Rob, give me three BBC headlines.”** [Spoken weather and news](docs/chatgpt-copilot.md#ask-for-weather-and-news-by-voice)
 

@@ -83,6 +83,11 @@ NSUInteger ROBLocalWakePrefixLength(NSString *transcript)
     return match.location == NSNotFound ? NSNotFound : NSMaxRange(match);
 }
 
+static BOOL ROBLocalBareWake(NSString *text)
+{
+    return text.length > 0 && ROBLocalWakePrefixLength(text) == text.length;
+}
+
 static NSString *ROBLocalPowerPhrase(NSString *transcript)
 {
     if (!transcript.length || transcript.length > 80) return nil;
@@ -216,6 +221,7 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 @property (atomic, assign) double lastCaptureDBFS;
 @property (atomic, assign) NSTimeInterval lastInputSignalUptime;
 @property (nonatomic) NSTimeInterval lastLocalPartialUptime, lastLocalFinalUptime, lastAddressedFinalUptime, lastLocalErrorUptime;
+@property (nonatomic) NSTimeInterval lastRecoveredWakeUptime;
 @property (nonatomic, copy) NSString *lastLocalFinalKind, *lastLocalErrorDomain;
 @property (nonatomic) NSInteger lastLocalErrorCode;
 @property (atomic, assign) NSUInteger captureGeneration;
@@ -930,8 +936,10 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
                 self.lastLocalErrorDomain = error.domain;
                 self.lastLocalErrorCode = error.code;
             }
-            if (!(error && isFinal && (ROBLocalPowerPhrase(transcription) || ROBLocalSleepContinuation(transcription))))
+            BOOL recoveredWake = [self recoverListeningWakeFromResult:result error:error generation:generation];
+            if (!recoveredWake && !(error && isFinal && (ROBLocalPowerPhrase(transcription) || ROBLocalSleepContinuation(transcription)))) {
                 [self processLocalRecognitionTranscript:transcription isFinal:isFinal generation:generation];
+            }
 
             if (error || isFinal) {
                 if (generation != self.recognitionGeneration) { return; }
@@ -966,6 +974,41 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     }];
 
     NSLog(@"Starting speech recognizer with locale %@", locale);
+}
+
+- (BOOL)recoverListeningWakeFromResult:(SFSpeechRecognitionResult *)result error:(NSError *)error
+                            generation:(NSUInteger)generation
+{
+    if (generation != self.recognitionGeneration || !self.speechRequest || self.isShuttingDown ||
+        self.hologramRecordingOwnsMicrophone || self.isSpeaking || self.assistantStatusInputSuppressed ||
+        self.recognitionContainsSpeechOutput || self.deliveredLocalFinalGeneration == generation ||
+        (self.localPriorityStopConsumed && self.localPriorityStopRecognitionGeneration == generation) ||
+        ![self.delegate respondsToSelector:@selector(didRecognizeLocalMicrophoneText:)]) return NO;
+
+    NSString *best = result.bestTranscription.formattedString;
+    if (error) {
+        // Apple can end a request with "no speech" after already reporting the name.
+        // Only recover a recent, settled name from this locally finalized request.
+        NSTimeInterval age = NSProcessInfo.processInfo.systemUptime - self.lastLocalPartialUptime;
+        if (![error.domain isEqual:@"kAFAssistantErrorDomain"] || error.code != 1110 ||
+            best.length || self.endedLocalRequest != self.speechRequest || age < 0 || age > 5 ||
+            !ROBLocalBareWake(self.currentTextInput)) return NO;
+    } else {
+        if (!result.isFinal || ROBLocalWakePrefixLength(best) != NSNotFound ||
+            result.bestTranscription.segments.count != 1 || result.transcriptions.count < 2) return NO;
+        NSString *word = result.bestTranscription.segments.firstObject.substring.lowercaseString;
+        if (word.length < 2 || word.length > 5 || ![word hasPrefix:@"r"] ||
+            !ROBLocalBareWake(result.transcriptions[1].formattedString)) return NO;
+    }
+    // A recovered name can ask for the next utterance. It never carries text,
+    // a review answer, or a power-wake grant from the uncertain recognition.
+    self.deliveredLocalFinalGeneration = generation;
+    self.lastRecoveredWakeUptime = NSProcessInfo.processInfo.systemUptime;
+    [self.debounceSpeechInputTimer invalidate];
+    self.debounceSpeechInputTimer = nil;
+    self.currentTextInput = @"";
+    [self.delegate didRecognizeLocalMicrophoneText:@"Rob"];
+    return YES;
 }
 
 - (void)endLocalRecognitionInput
@@ -1476,6 +1519,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
              @"asr_last_partial_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalPartialUptime),
              @"asr_last_final_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalFinalUptime),
              @"asr_last_final_kind": self.lastLocalFinalKind ?: @"none",
+             @"asr_last_recovered_wake_age_ms": ROBLocalAgeMilliseconds(now, self.lastRecoveredWakeUptime),
              @"asr_last_addressed_final_age_ms": ROBLocalAgeMilliseconds(now, self.lastAddressedFinalUptime),
              @"asr_last_error_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalErrorUptime),
              @"asr_last_error_domain": self.lastLocalErrorDomain ?: @"",

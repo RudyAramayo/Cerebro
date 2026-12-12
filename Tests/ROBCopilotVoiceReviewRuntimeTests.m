@@ -10,6 +10,9 @@
                       reply:(void (^)(NSDictionary *))reply;
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
 - (void)checkForVisitorGreetingAtUptime:(NSTimeInterval)now;
+- (void)didQueueAt:(NSTimeInterval)now;
+- (BOOL)didFinishSpeakingAt:(NSTimeInterval)now microphoneGeneration:(NSUInteger)generation;
+- (void)finishCopilotVoiceConversationWithAcknowledgement:(BOOL)acknowledge preserveVisitorQuestions:(BOOL)preserve;
 - (void)pollAutonomousCamera;
 - (BOOL)hasPendingLocalMicrophoneText;
 - (void)localMicrophoneInputWasInterrupted;
@@ -169,6 +172,36 @@ static void verifyVisitorReply(id controller, TestSpeech *speech, TestAI *ai) {
     speech.completion(YES); enabled = NO;
     [controller didRecognizeLocalMicrophoneText:@"hello"];
     check(![controller valueForKey:@"copilotVoiceInteractionID"], @"disabled greeting ignores a stale reply window");
+
+    // The Swift fixture exercises time, question grammar, microphone generation and camera freshness.
+    // Substitute just the anonymous scene decision here to exercise the installed controller without cameras.
+    enabled = YES;
+    id currentVisit = [controller valueForKey:@"visitorGreeting"];
+    double now = NSProcessInfo.processInfo.systemUptime;
+    [currentVisit didQueueAt:now - 62];
+    check([currentVisit didFinishSpeakingAt:now - 61 microphoneGeneration:speech.captureGeneration], @"seed a completed prior greeting");
+    Method resume = class_getInstanceMethod(visit, NSSelectorFromString(@"canResumeQuestion:at:microphoneGeneration:"));
+    IMP priorResume = method_setImplementation(resume, imp_implementationWithBlock(^BOOL(id receiver, NSString *text, double t, NSUInteger generation) {
+        return [[receiver valueForKey:@"hasGreetedVisit"] boolValue] && [text isEqual:@"How are rainbows made"];
+    }));
+    ai.localVisitorPrompt = nil;
+    [controller didRecognizeLocalMicrophoneText:@"The sky looks bright."];
+    check(!ai.localVisitorPrompt && ![controller valueForKey:@"copilotVoiceInteractionID"], @"idle background statement stays idle");
+    [controller didRecognizeLocalMicrophoneText:@"How are rainbows made"];
+    check([ai.localVisitorPrompt isEqual:@"How are rainbows made"] && !ai.count && !cameraStarts, @"late visible visitor question starts local text-only turn");
+    speech.completion(YES);
+    [controller didRecognizeLocalMicrophoneText:@"Tell me more about those colors."];
+    check([ai.localVisitorPrompt isEqual:@"Tell me more about those colors."] && !ai.count && !cameraStarts, @"ongoing visitor follow-up stays on local text path");
+    speech.completion(YES);
+    [controller finishCopilotVoiceConversationWithAcknowledgement:NO preserveVisitorQuestions:YES];
+    ai.localVisitorPrompt = nil;
+    [controller didRecognizeLocalMicrophoneText:@"How are rainbows made"];
+    check(ai.localVisitorPrompt && !ai.count, @"an ordinary idle timeout preserves same-visit questions");
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
+    ai.localVisitorPrompt = nil;
+    [controller didRecognizeLocalMicrophoneText:@"How are rainbows made"];
+    check(!ai.localVisitorPrompt && ![controller valueForKey:@"copilotVoiceInteractionID"], @"explicit close revokes same-visit questions");
+    method_setImplementation(resume, priorResume);
 }
 static void verifyWakeHandoff(id controller, TestSpeech *speech, TestAI *ai) {
     // These synthetic controllers never start the hardware services which normal teardown would stop.

@@ -131,6 +131,7 @@ final class ROBCopilotRoomAttention: NSObject {
 @objc(ROBVisitorGreeting)
 final class ROBVisitorGreeting: NSObject {
     static let preference = "ROBGreetPeopleOnSight"
+    private static let questionIdleInterval: TimeInterval = 5 * 60
     @objc static var enabled: Bool { UserDefaults.standard.bool(forKey: preference) }
 
     private var lastCapture: TimeInterval?
@@ -140,8 +141,10 @@ final class ROBVisitorGreeting: NSObject {
     private var nextGreeting: TimeInterval = 0
     private var greetingQueued = false
     private var replyDeadline: TimeInterval?
+    private var questionDeadline: TimeInterval?
     private var replyMicrophoneGeneration: UInt = 0
     @objc private(set) var completedGreetings = 0
+    @objc var hasGreetedVisit: Bool { questionDeadline != nil }
 
     @objc func dismissVisit() {
         dismissed = true
@@ -152,11 +155,16 @@ final class ROBVisitorGreeting: NSObject {
     @objc func didQueue(at now: TimeInterval) {
         dismissed = true
         nextGreeting = now + 60
-        replyDeadline = nil
+        cancelGreetingReply()
         greetingQueued = true
     }
 
     @objc func cancelGreetingReply() {
+        questionDeadline = nil
+        cancelImmediateReply()
+    }
+
+    @objc func cancelImmediateReply() {
         greetingQueued = false
         replyDeadline = nil
     }
@@ -167,20 +175,73 @@ final class ROBVisitorGreeting: NSObject {
         greetingQueued = false
         completedGreetings += 1
         replyDeadline = now + 10
+        questionDeadline = now + Self.questionIdleInterval
         replyMicrophoneGeneration = microphoneGeneration
         return true
     }
 
     @objc(consumeGreetingReply:at:microphoneGeneration:)
     func consumeGreetingReply(_ text: String, at now: TimeInterval, microphoneGeneration: UInt) -> Bool {
-        guard let deadline = replyDeadline else { return false }
-        guard now < deadline, microphoneGeneration == replyMicrophoneGeneration else {
-            replyDeadline = nil
+        guard replyDeadline != nil || questionDeadline != nil else { return false }
+        guard microphoneGeneration == replyMicrophoneGeneration else {
+            cancelGreetingReply()
             return false
         }
+        guard let deadline = replyDeadline, now < deadline else { return false }
         guard text.rangeOfCharacter(from: .alphanumerics) != nil else { return false }
         replyDeadline = nil
         return true
+    }
+
+    @objc(canResumeQuestionsAt:microphoneGeneration:)
+    func canResumeQuestions(at now: TimeInterval, microphoneGeneration: UInt) -> Bool {
+        canResumeQuestions(in: ROBCopilotRoomAttention.scene(), at: now, microphoneGeneration: microphoneGeneration)
+    }
+
+    private func canResumeQuestions(in scene: ROBCopilotRoomAttention.Scene?, at now: TimeInterval,
+                                    microphoneGeneration: UInt) -> Bool {
+        guard let questionDeadline, let scene else { return false }
+        return now < questionDeadline && microphoneGeneration == replyMicrophoneGeneration &&
+            scene.people > 0 && (0...1.25).contains(now - scene.captured)
+    }
+
+    @objc(didAcceptConversationAt:microphoneGeneration:)
+    func didAcceptConversation(at now: TimeInterval, microphoneGeneration: UInt) {
+        didAcceptConversation(in: ROBCopilotRoomAttention.scene(), at: now, microphoneGeneration: microphoneGeneration)
+    }
+
+    func didAcceptConversation(in scene: ROBCopilotRoomAttention.Scene?, at now: TimeInterval, microphoneGeneration: UInt) {
+        if canResumeQuestions(in: scene, at: now, microphoneGeneration: microphoneGeneration) {
+            questionDeadline = now + Self.questionIdleInterval
+        }
+    }
+
+    @objc(canResumeQuestion:at:microphoneGeneration:)
+    func canResumeQuestion(_ text: String, at now: TimeInterval, microphoneGeneration: UInt) -> Bool {
+        canResumeQuestion(text, in: ROBCopilotRoomAttention.scene(), at: now, microphoneGeneration: microphoneGeneration)
+    }
+
+    func canResumeQuestion(_ text: String, in scene: ROBCopilotRoomAttention.Scene?, at now: TimeInterval,
+                           microphoneGeneration: UInt) -> Bool {
+        guard canResumeQuestions(in: scene, at: now, microphoneGeneration: microphoneGeneration) else { return false }
+        // On-device dictation often omits question marks. Check the start of
+        // the final utterance so a conversational statement cannot wake ROB.
+        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }
+        guard words.count >= 2 else { return false }
+        if words[0] == "what", words[1] == "a" || words[1] == "an" { return false }
+        let questionMark = text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+        let auxiliary: [Substring] = ["can", "could", "would", "will", "do", "does", "did", "is", "are", "have", "has", "should"]
+        if ["what", "where", "when", "why", "who", "whose", "which", "how"].contains(words[0]) {
+            if questionMark { return true }
+            // “When I got home ...” and similar fragments occur in ordinary background conversation.
+            if ["i", "we", "you", "he", "she", "they"].contains(words[1]) { return false }
+            if words[0] == "how" {
+                if ["to", "come", "about"].contains(words[1]) { return true }
+                return words.dropFirst().prefix(5).contains { auxiliary.contains($0) || ["was", "were", "s", "re"].contains($0) }
+            }
+            return true
+        }
+        return auxiliary.contains(words[0]) && (words[1] == "you" || words[1] == "it" || questionMark)
     }
 
     @objc(isGreetingReply:)
@@ -208,7 +269,10 @@ final class ROBVisitorGreeting: NSObject {
         occupied = present
         lastCapture = scene.captured
         let duration = scene.captured - intervalStart
-        if !present && duration >= 10 { dismissed = false }
+        if !present && duration >= 10 {
+            dismissed = false
+            cancelGreetingReply()
+        }
         return present && duration >= 1.25 && !dismissed && now >= nextGreeting
     }
 }
