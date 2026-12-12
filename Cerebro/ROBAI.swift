@@ -369,7 +369,27 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
 
     @MainActor
     public func cancelCopilot() {
+        visitorReplyTask?.cancel()
+        visitorReplyTask = nil
         ROBAstraCopilot.shared.cancel()
+    }
+
+    @MainActor private var visitorReplyTask: Task<Void, Never>?
+
+    @MainActor @objc(replyToVisitorText:completion:)
+    public func replyToVisitorText(_ text: String, completion: @escaping (String) -> Void) {
+        visitorReplyTask?.cancel()
+        visitorReplyTask = Task {
+            let reply: String
+            do {
+                reply = try await ROBIsolatedLocalTextProvider.respond(prompt: text, history: [])
+            } catch {
+                reply = "My local conversation model is unavailable. I can still help with weather or news."
+            }
+            guard !Task.isCancelled else { return }
+            visitorReplyTask = nil
+            completion(reply)
+        }
     }
 
     @MainActor @discardableResult

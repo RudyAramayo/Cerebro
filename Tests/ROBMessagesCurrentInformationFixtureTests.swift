@@ -60,6 +60,7 @@ struct ROBMessagesCurrentInformationFixtureTests {
         try testDeterministicIntentRouting()
         try await testCNNRetrievalAndBoundedFallback()
         try await testWeatherRetrievalAndExplicitLocationRequirement()
+        try await testQualifiedWeatherPlaces()
         try await testSpokenRequests()
         print("ROB Messages current-information fixtures passed")
     }
@@ -149,6 +150,96 @@ struct ROBMessagesCurrentInformationFixtureTests {
         )
     }
 
+    private static func sampleForecast() throws -> Data {
+        return try JSONSerialization.data(withJSONObject: [
+            "timezone": "America/Los_Angeles",
+            "current": [
+                "temperature_2m": 78.5,
+                "apparent_temperature": 79.1,
+                "precipitation": 0.0,
+                "weather_code": 1,
+                "wind_speed_10m": 6.2
+            ],
+            "daily": [
+                "time": ["2026-08-21", "2026-08-22"],
+                "weather_code": [1, 2],
+                "temperature_2m_max": [86.0, 84.0],
+                "temperature_2m_min": [64.0, 63.0],
+                "precipitation_probability_max": [0, 5]
+            ]
+        ])
+    }
+
+    private static func testQualifiedWeatherPlaces() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CurrentInformationURLProtocol.self]
+        let weather = ROBWeatherSearchService(sessionConfiguration: configuration)
+
+        func city(_ name: String, _ region: String, _ country: String, _ code: String, _ latitude: Double) -> [String: Any] {
+            ["name": name, "admin1": region, "country": country, "country_code": code,
+             "latitude": latitude, "longitude": -80.0, "timezone": "Etc/UTC"]
+        }
+        let california = city("Walnut Creek", "California", "United States", "US", 37.90631)
+        let ohio = city("Walnut Creek", "Ohio", "United States", "US", 40.54)
+        let nearName = city("Walnut Creek Park", "California", "United States", "US", 34.09)
+        let otherNation = city("Walnut Creek", "California", "Canada", "CA", 49.0)
+
+        func lookup(_ spoken: String, name: String, country: String?, candidates: [[String: Any]],
+                    expected: [String: Any]?) async throws {
+            var geocodes = 0, forecasts = 0
+            CurrentInformationURLProtocol.reset { request in
+                let url = try require(request.url, "No weather URL")
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                func item(_ key: String) -> String? { query.first { $0.name == key }?.value }
+                if url.host == "geocoding-api.open-meteo.com" {
+                    geocodes += 1
+                    let matches = item("name") == name && item("countryCode") == country
+                    let body = try JSONSerialization.data(withJSONObject: ["results": matches ? candidates : []])
+                    return try response(for: request, contentType: "application/json", data: body)
+                }
+                forecasts += 1
+                try expect(url.host == "api.open-meteo.com" && item("latitude").flatMap(Double.init) == expected?["latitude"] as? Double,
+                           "Forecast selected the wrong coordinates for \(spoken)")
+                return try response(for: request, contentType: "application/json", data: sampleForecast())
+            }
+            let result = await weather.execute(arguments: ["location": spoken, "days": 2])
+            try expect((1...5).contains(geocodes), "Unbounded location search")
+            if let expected {
+                let names = ["name", "admin1", "country"].compactMap { expected[$0] as? String }
+                let display = NSOrderedSet(array: names).array.compactMap { $0 as? String }.joined(separator: ", ")
+                try expect(forecasts == 1 && result["location"] as? String == display && result["status"] as? String == "ok",
+                           "Geocoding failed for \(spoken)")
+            } else {
+                try expect(forecasts == 0 && result["status"] as? String == "no_results" &&
+                           result["error_code"] as? String == "location_not_found", "Failed match lost its native retry reason")
+            }
+        }
+
+        for place in ["Walnut Creek California", "Walnut Creek, California", "Walnut Creek CA", "Walnut Creek, CA, USA",
+                      "Walnut Creek California United States", "Walnut Creek CA, USA", "Walnut Creek, California USA"] {
+            try await lookup(place, name: "Walnut Creek, California", country: "US",
+                             candidates: [ohio, nearName, otherNation, california], expected: california)
+        }
+        try await lookup("Walnut Creek, CA", name: "Walnut Creek, California", country: "US",
+                         candidates: [ohio, nearName, otherNation], expected: nil)
+        let portland = city("Portland", "Maine", "United States", "US", 43.66)
+        try await lookup("Portland ME", name: "Portland, Maine", country: "US",
+                         candidates: [city("Portland", "Oregon", "United States", "US", 45.52), portland], expected: portland)
+        let whole = city("West New York", "New Jersey", "United States", "US", 40.79)
+        try await lookup("West New York", name: "West New York", country: nil, candidates: [whole], expected: whole)
+        let alias = city("New York", "New York", "United States", "US", 40.71)
+        try await lookup("New York City", name: "New York City", country: nil, candidates: [alias], expected: alias)
+        let georgia = city("Tbilisi", "Tbilisi", "Georgia", "GE", 41.72)
+        try await lookup("Tbilisi Georgia", name: "Tbilisi", country: "GE", candidates: [georgia], expected: georgia)
+        let canada = city("Toronto", "Ontario", "Canada", "CA", 43.65)
+        try await lookup("Toronto Ontario Canada", name: "Toronto, Ontario", country: "CA", candidates: [canada], expected: canada)
+        let uk = city("London", "England", "United Kingdom", "GB", 51.51)
+        try await lookup("London England", name: "London, England", country: nil, candidates: [uk], expected: uk)
+        var postal = uk
+        postal["postcodes"] = ["SW1A 1AA"]
+        try await lookup("SW1A 1AA", name: "SW1A 1AA", country: nil, candidates: [postal], expected: postal)
+    }
+
     private static func testWeatherRetrievalAndExplicitLocationRequirement() async throws {
         let service = fixtureService()
         CurrentInformationURLProtocol.reset { request in
@@ -168,23 +259,7 @@ struct ROBMessagesCurrentInformationFixtureTests {
                 return try response(for: request, contentType: "application/json", data: data)
             }
             try expect(host == "api.open-meteo.com", "Weather request escaped fixed hosts")
-            let data = try JSONSerialization.data(withJSONObject: [
-                "timezone": "America/Los_Angeles",
-                "current": [
-                    "temperature_2m": 78.5,
-                    "apparent_temperature": 79.1,
-                    "precipitation": 0.0,
-                    "weather_code": 1,
-                    "wind_speed_10m": 6.2
-                ],
-                "daily": [
-                    "time": ["2026-08-21", "2026-08-22"],
-                    "weather_code": [1, 2],
-                    "temperature_2m_max": [86.0, 84.0],
-                    "temperature_2m_min": [64.0, 63.0],
-                    "precipitation_probability_max": [0, 5]
-                ]
-            ])
+            let data = try sampleForecast()
             return try response(for: request, contentType: "application/json", data: data)
         }
 
@@ -246,7 +321,7 @@ struct ROBMessagesCurrentInformationFixtureTests {
             try expect(request.url?.host == "geocoding-api.open-meteo.com", "Unexpected spoken lookup host")
             let place = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "name" })?.value
-            try expect(place == "Seattle", "Follow-up place changed")
+            try expect(place == "Seattle" || place == "Tacoma", "Follow-up place changed")
             return try response(for: request, contentType: "application/json", data: Data("{}".utf8))
         }
         _ = await spoken("what's the weather", to: route)
@@ -254,6 +329,9 @@ struct ROBMessagesCurrentInformationFixtureTests {
         try expect(unavailable?.contains("couldn't retrieve") == true &&
                    CurrentInformationURLProtocol.currentRequestCount() == 1,
                    "Spoken city follow-up did not return the weather lookup failure")
+        let alternate = await spoken("Tacoma", to: route)
+        try expect(alternate != nil && CurrentInformationURLProtocol.currentRequestCount() == 2,
+                   "A place lookup miss dropped the next spoken city answer")
         CurrentInformationURLProtocol.reset()
         _ = await spoken("what is the forecast?", to: route)
         route.cancel()

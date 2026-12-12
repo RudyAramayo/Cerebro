@@ -16,6 +16,7 @@ struct ROBMessagesCurrentInformationContext: Sendable {
     let modelContext: String
     let fallbackReply: String
     let shouldReturnDirectly: Bool
+    let retryWeatherDays: Int?
 }
 
 actor ROBMessagesCurrentInformationService {
@@ -43,6 +44,7 @@ actor ROBMessagesCurrentInformationService {
         var modelSections: [String] = []
         var replySections: [String] = []
         var allRequestsFailed = true
+        var retryWeatherDays: Int?
         for request in requests.prefix(2) {
             if Task.isCancelled { break }
             switch request {
@@ -73,6 +75,9 @@ actor ROBMessagesCurrentInformationService {
                     "days": days
                 ])
                 let rendered = Self.renderWeather(result)
+                if result["error_code"] as? String == "location_not_found" {
+                    retryWeatherDays = days
+                }
                 modelSections.append(rendered.modelContext)
                 replySections.append(rendered.fallbackReply)
                 allRequestsFailed = allRequestsFailed && !rendered.hasData
@@ -86,7 +91,8 @@ actor ROBMessagesCurrentInformationService {
             fallbackReply: String(
                 replySections.joined(separator: "\n\n").prefix(2_000)
             ),
-            shouldReturnDirectly: allRequestsFailed
+            shouldReturnDirectly: allRequestsFailed,
+            retryWeatherDays: retryWeatherDays
         )
     }
 
@@ -412,6 +418,7 @@ final class ROBSpokenCurrentInformation: NSObject {
         lookup = Task {
             let result = await service.context(for: requests, spoken: true)
             guard !Task.isCancelled else { return }
+            if let days = result.retryWeatherDays { self.pendingWeatherDays = days }
             reply(result.fallbackReply)
         }
         return "Checking your request."

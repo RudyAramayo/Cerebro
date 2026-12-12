@@ -191,17 +191,17 @@ If **Voice commands** shows **Waiting for local microphone input**, check the se
 
 ### Ask for weather and news by voice
 
-1. **Ask for the weather.** Say **“Rob, what’s the weather?”** When ROB asks which city or postal code to use, answer with your place, for example **“Pasadena.”** You can also ask in one sentence, such as **“Rob, what’s the weather in Pasadena?”** **Window → ChatGPT Copilot → Voice commands** shows the reply. The main window’s **Main AI** transcript shows the accepted words.
+1. **Ask for the weather.** Say **“Rob, what’s the weather?”** When ROB asks which city or postal code to use, answer with your place. Say **“Pasadena California”** as you would in conversation. You can also give the city and state in one request, such as **“Rob, what’s the weather in Pasadena California?”** **Window → ChatGPT Copilot → Voice commands** shows the reply. The main window’s **Main AI** transcript shows the accepted words.
 
 ![Voice commands asks which city or postal code to use for the weather.](images/chatgpt-copilot/spoken-info-city.webp)
 
 *When ROB asks for a place, say the city or postal code as your next reply.*
 
-2. **Listen for the location.** ROB reads the place and the forecast returned by Open-Meteo. For **“our location,”** supply a city or postal code. Cerebro sends the place to Open-Meteo for geocoding and uses the resulting coordinates for the forecast. Saying **“end conversation”** clears a pending location question.
+2. **Listen for the location.** ROB reads the place and the forecast returned by Open-Meteo. For **“our location,”** supply a city or postal code. If several cities share a name, add the state or country. Cerebro matches those words against the provider’s location and uses its coordinates for the forecast. Listen for the place ROB names before using the forecast. Saying **“end conversation”** clears a pending location question.
 
 ![Voice commands shows sample current conditions and two dated forecast entries for Pasadena.](images/chatgpt-copilot/spoken-info-weather.webp)
 
-*This example uses synthetic Pasadena weather data to show where to find the place, temperatures and forecast dates.*
+*This example uses synthetic Pasadena weather data. ROB names the resolved city, state and country before reading the temperatures and forecast dates.*
 
 3. **Ask for headlines.** Say **“Rob, give me three BBC headlines.”** The news service fetches the selected publisher’s feed, and ROB reads the publisher and available titles. Spoken weather and news lookups need an internet connection and use no model credits. The **Command** field still sends typed requests to Astra.
 
@@ -209,7 +209,11 @@ If **Voice commands** shows **Waiting for local microphone input**, check the se
 
 *ROB names the publisher when he reads a headline. This fixture contains an invented headline.*
 
-4. **If the lookup fails,** listen to ROB’s explanation or read **Voice commands**. If the place could not be found, ask again with a more specific city or postal code. If the provider is unavailable, retry later. If no words appeared in **Main AI**, [check the silent voice request](#check-a-silent-voice-request).
+4. **If the lookup fails,** listen to ROB’s explanation or read **Voice commands**. If the place could not be found, ask again with the city and state or country, or use a postal code. If the provider is unavailable, retry later. If no words appeared in **Main AI**, [check the silent voice request](#check-a-silent-voice-request).
+
+![Voice commands explains that the weather location could not be matched.](images/chatgpt-copilot/spoken-info-location.webp)
+
+*This synthetic example shows the response to an unrecognized place. Ask again using the city and region or a postal code.*
 
 ![Voice commands says the weather provider returned HTTP status 503.](images/chatgpt-copilot/spoken-info-error.webp)
 
@@ -223,11 +227,11 @@ If **Voice commands** shows **Waiting for local microphone input**, check the se
 
 *Select Greet people on sight to enable a local greeting. This native panel shows the default setting.*
 
-2. **Try a visit.** With the front camera awake and **End allocation** disabled, step into view for about two seconds. ROB says **“Hello!”** once per visit. Local body detection and speech run on the Mac. This greeting needs no face enrollment, image upload or AI credits. A visitor can start a conversation by saying **“Rob”** and a question. Ordinary Astra replies can use credits.
+2. **Try a visit.** With the front camera awake and **End allocation** disabled, step into view for about two seconds. ROB says **“Hello!”** once per visit. Local body detection and speech run on the Mac. This greeting needs no face enrollment, image upload or AI credits. When ROB finishes, [answer his greeting](#answer-a-visitor-greeting) or start a new request with **“Rob.”**
 
-![Greet people on sight is checked. The message below says that ROB greeted someone in view.](images/chatgpt-copilot/social-greeting-spoken.webp)
+![Greet people on sight is checked. Voice commands says Greeted someone in view. Listening for a reply.](images/chatgpt-copilot/social-greeting-spoken.webp)
 
-*After local speech finishes, the voice status confirms the greeting. This native panel shows a simulated completion.*
+*After ROB says hello, this status shows where to answer him. This native panel shows a simulated visit.*
 
    If ROB stays quiet, open **Camera Capture** and check that the front view changes. Let any current speech, motion or autonomous camera session finish. To try a second arrival, give the camera ten continuous seconds with nobody in view and allow at least one minute between greetings. A lost camera feed does not count as an empty room.
 
@@ -244,6 +248,28 @@ If **Voice commands** shows **Waiting for local microphone input**, check the se
 *Select Head Tracking to let ROB center visible people. The slider positions in this storyboard fixture are illustrative.*
 
 In a December 11 workshop check, a single pan command shifted 57 stationary background features by a median of 52 pixels across the 640-pixel front image. This verified physical pan for that command.
+
+### Answer a visitor greeting
+
+1. **Answer in your own words.** Wait for ROB’s **“Hello!”** to finish. When the microphone resumes, anyone within earshot has ten seconds to give a first reply without saying ROB’s name. Ask **“What’s the weather?”** and ROB asks for your city or postal code. You can answer **“Pasadena California.”**
+
+![With Greet people on sight checked, Voice commands asks which city or postal code to use for the weather.](images/chatgpt-copilot/social-greeting-weather.webp)
+
+*A visitor who asks for the weather immediately gets a location question. This native panel shows a simulated request.*
+
+2. **If you say hello back,** ROB replies **“Hi! How can I help?”** once. **“Hello,” “Hi,”** and **“Hey there”** work. Both sides of this greeting exchange run locally and use no model credits.
+
+![Voice commands shows the local reply Hi! How can I help?](images/chatgpt-copilot/social-greeting-reply.webp)
+
+*This isolated Copilot panel shows what ROB says when a visitor answers his greeting.*
+
+3. **Keep talking after his reply.** When **Voice commands** displays **Listening for your next request**, you can say **“What’s the weather in Pasadena California?”** The usual 45-second conversation window applies. Spoken weather and news use their online providers. For another comment or question immediately after **“Hello!”**, ROB uses an on-device text model. That first unaddressed reply uses no AI credits, includes no camera image, and requests no motion. Named requests and later ordinary turns can use Astra credits. Movement requests follow the [spoken approval and hardware checks](#4-approve-a-task-movement).
+
+![Greet people on sight is checked. Voice commands says Listening for your next request.](images/chatgpt-copilot/social-greeting-followup.webp)
+
+*When this status appears, ask a question in your own words. This is a simulated listening state.*
+
+4. **If ROB stays quiet**, open **Window → ChatGPT Copilot** and look under **Voice commands**. After the ten-second greeting window, start a new request with **“Rob,”** for example **“Rob, what’s the weather?”** If there is still no accepted request in **Main AI**, [check the microphone and recognition status](#check-a-silent-voice-request).
 
 ### If ROB misses your follow-up
 
@@ -452,6 +478,8 @@ In a separate two-turn test with a real signed-in Astra session and simulated ro
 ## Screenshot provenance
 
 December 11, 2026 speech diagnostics. The two terminal excerpts show output from Cerebro’s status command with a simulated local bridge response. Both examples use invented microphone and recognition readings. The filming illustrations use the native Astra Copilot settings panel with simulated group verification. The Messages permissions panel and service cards were rendered from Cerebro’s native UI with isolated example states.
+
+Visitor replies · December 11, 2026 development build. The hello, local reply and open listening illustrations use Cerebro’s native Copilot window with simulated visitor and microphone events. The city-and-state forecast and missing-location examples use synthetic geocoding responses.
 
 Spoken weather, publisher headlines and direct “Rob” address · December 11, 2026 development build. The examples use Cerebro’s native Copilot window. Weather, news and provider-error screens use synthetic provider responses. The greeting, close and retry screens show the revised local speech states.
 

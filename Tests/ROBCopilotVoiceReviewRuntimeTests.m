@@ -9,6 +9,7 @@
 - (void)reviewCopilotAction:(NSString *)action cue:(NSString *)cue perform:(void (^)(void))perform
                       reply:(void (^)(NSDictionary *))reply;
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
+- (void)checkForVisitorGreetingAtUptime:(NSTimeInterval)now;
 - (void)pollAutonomousCamera;
 - (BOOL)hasPendingLocalMicrophoneText;
 - (void)localMicrophoneInputWasInterrupted;
@@ -27,6 +28,7 @@
 @property BOOL isLocalCopilotVoiceReady;
 @property BOOL hasPendingLocalMicrophoneText;
 @property NSUInteger readbacks;
+@property NSUInteger captureGeneration;
 @property NSUInteger busyReadbackAttempts;
 @property(copy) NSString *utterance;
 @property(copy) void (^completion)(BOOL);
@@ -52,11 +54,17 @@
 @property(copy) NSString *command;
 @property(copy) NSDictionary *voiceContext;
 @property BOOL image, delayReply;
+@property BOOL isMicrophoneConversationActive;
 @property(copy) void (^reply)(NSString *);
 @property(copy) void (^observation)(NSString *);
 @property NSUInteger count, cancellations;
+@property(copy) NSString *localVisitorPrompt;
 @end
 @implementation TestAI
+- (void)replyToVisitorText:(NSString *)text completion:(void (^)(NSString *))reply {
+    self.localVisitorPrompt = text;
+    reply(@"An on-device fixture answer.");
+}
 - (void)cancelCopilot { self.cancellations++; }
 - (void)pollCreditCameraWithReply:(void (^)(NSString *))reply { self.observation = reply; }
 - (void)sendCopilotText:(NSString *)command includeFrontCamera:(BOOL)camera voiceContext:(NSDictionary *)context completion:(void (^)(NSString *))reply {
@@ -92,6 +100,75 @@ static void runForUptime(double seconds) {
 }
 static NSString *voiceStatus(void) {
     return [NSClassFromString(@"Cerebro.ROBCopilotMotionReview") valueForKey:@"currentStatus"];
+}
+static void verifyVisitorReply(id controller, TestSpeech *speech, TestAI *ai) {
+    Class visit = NSClassFromString(@"ROBVisitorGreeting");
+    __block BOOL enabled = YES;
+    method_setImplementation(class_getClassMethod(visit, NSSelectorFromString(@"enabled")),
+        imp_implementationWithBlock(^BOOL(id receiver) { return enabled; }));
+    method_setImplementation(class_getInstanceMethod(visit, NSSelectorFromString(@"hasArrivalAt:")),
+        imp_implementationWithBlock(^BOOL(id receiver, double now) { return YES; }));
+    method_setImplementation(class_getInstanceMethod([controller class], NSSelectorFromString(@"localPowerHasActiveMotion")),
+        imp_implementationWithBlock(^BOOL(id receiver) { return NO; }));
+    method_setImplementation(class_getClassMethod(NSClassFromString(@"ROBCameraPower"), NSSelectorFromString(@"isStandby")),
+        imp_implementationWithBlock(^BOOL(id receiver) { return NO; }));
+    method_setImplementation(class_getInstanceMethod(NSClassFromString(@"ROBCreditAutonomy"), NSSelectorFromString(@"active")),
+        imp_implementationWithBlock(^BOOL(id receiver) { return NO; }));
+    __block NSUInteger cameraStarts = 0;
+    method_setImplementation(class_getInstanceMethod([controller class], NSSelectorFromString(@"beginAutomaticCameraAttentionForInteraction:")),
+        imp_implementationWithBlock(^(id receiver, NSUUID *interaction) { cameraStarts++; }));
+    speech.delayReadback = YES;
+    speech.captureGeneration = 5;
+    [controller checkForVisitorGreetingAtUptime:NSProcessInfo.processInfo.systemUptime];
+    check([speech.utterance isEqual:@"Hello!"], @"native arrival greeted locally");
+    [controller didRecognizeLocalMicrophoneText:@"hello"];
+    check(speech.readbacks == 1, @"ROB's greeting cannot acknowledge itself");
+    speech.completion(YES);
+    [controller didRecognizeLocalMicrophoneText:@"…"];
+    check(speech.readbacks == 1 && ![controller valueForKey:@"copilotVoiceInteractionID"], @"nonverbal result ignored");
+    [controller didRecognizeLocalMicrophoneText:@"Hello back."];
+    check([speech.utterance isEqual:@"Hi! How can I help?"] && speech.readbacks == 2 &&
+          ![[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue],
+          @"one clean onsite reply gets a private local acknowledgement");
+    speech.completion(YES);
+    [controller didRecognizeLocalMicrophoneText:@"Hi, Rob."];
+    check(speech.readbacks == 2 && !cameraStarts && !ai.count && !sent && !performed &&
+          [[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue] > NSProcessInfo.processInfo.systemUptime,
+          @"greeting hands off once without a camera, Messages, hardware or planner turn");
+    [controller didRecognizeLocalMicrophoneText:@"What's the weather?"];
+    runForUptime(0.35);
+    check([speech.utterance isEqual:@"What city or postal code should I use for the weather?"] && !ai.count && !cameraStarts,
+          @"unaddressed follow-up after hello reaches local weather");
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
+    [controller checkForVisitorGreetingAtUptime:NSProcessInfo.processInfo.systemUptime];
+    speech.completion(YES);
+    [controller didRecognizeLocalMicrophoneText:@"What's the weather?"];
+    runForUptime(0.35);
+    check([speech.utterance isEqual:@"What city or postal code should I use for the weather?"] &&
+          !ai.localVisitorPrompt && !ai.count && !cameraStarts, @"first visitor reply can be a direct local weather request");
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
+    [controller checkForVisitorGreetingAtUptime:NSProcessInfo.processInfo.systemUptime]; speech.completion(YES);
+    [controller didRecognizeLocalMicrophoneText:@"It's lovely to see you."];
+    check([ai.localVisitorPrompt isEqual:@"It's lovely to see you."] && [speech.utterance isEqual:@"An on-device fixture answer."],
+          @"ordinary conversational first reply goes verbatim to local text");
+    speech.completion(YES);
+    check(!cameraStarts && !ai.count && !sent && !performed, @"first general visitor reply has no attention, camera, cloud, or actuator call");
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
+    [controller checkForVisitorGreetingAtUptime:NSProcessInfo.processInfo.systemUptime];
+    speech.completion(YES);
+    speech.captureGeneration++;
+    NSUInteger count = speech.readbacks;
+    [controller didRecognizeLocalMicrophoneText:@"hello"];
+    check(speech.readbacks == count && ![controller valueForKey:@"copilotVoiceInteractionID"], @"recording route change revokes greeting");
+    [controller checkForVisitorGreetingAtUptime:NSProcessInfo.processInfo.systemUptime];
+    void (^stale)(BOOL) = speech.completion;
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"]; stale(YES);
+    [controller didRecognizeLocalMicrophoneText:@"hello"];
+    check(![controller valueForKey:@"copilotVoiceInteractionID"], @"a close during the visitor greeting revokes its pending handoff");
+    [controller checkForVisitorGreetingAtUptime:NSProcessInfo.processInfo.systemUptime];
+    speech.completion(YES); enabled = NO;
+    [controller didRecognizeLocalMicrophoneText:@"hello"];
+    check(![controller valueForKey:@"copilotVoiceInteractionID"], @"disabled greeting ignores a stale reply window");
 }
 static void verifyWakeHandoff(id controller, TestSpeech *speech, TestAI *ai) {
     // These synthetic controllers never start the hardware services which normal teardown would stop.
@@ -309,6 +386,11 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (argc == 3 && strcmp(argv[2], "--wake-handoff") == 0) {
         verifyWakeHandoff(controller, speech, ai);
         puts("Native wake, missed follow-up, microphone failure and autonomous reply arbitration passed.");
+        fflush(stdout); _Exit(0);
+    }
+    if (argc == 3 && strcmp(argv[2], "--visitor-reply") == 0) {
+        verifyVisitorReply(controller, speech, ai);
+        puts("Native visitor greeting, echo rejection, unaddressed weather, one-use handoff and cancellation passed.");
         fflush(stdout); _Exit(0);
     }
     if (argc == 3 && strcmp(argv[2], "--attention") == 0) {

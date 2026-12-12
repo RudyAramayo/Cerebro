@@ -61,6 +61,8 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 @property (atomic, readonly) BOOL assistantStatusInputSuppressed;
 /// Availability of this Mac's on-device microphone recognizer, not speaker identity.
 @property (nonatomic, readonly, getter=isLocalCopilotVoiceReady) BOOL localCopilotVoiceReady;
+/// Changes when the microphone is released or replaced, including exclusive recording.
+@property (atomic, readonly) NSUInteger captureGeneration;
 @property (nonatomic, readonly) BOOL hasPendingLocalMicrophoneText;
 @property (nonatomic, readonly, copy) NSDictionary *copilotVoiceInputDiagnostics;
 

@@ -64,8 +64,28 @@ import Foundation
         visit.dismissVisit()
         precondition(!arrival(155, 1) && !arrival(157, 1))
         precondition(visit.completedGreetings == 0)
-        visit.didFinishSpeaking()
-        precondition(visit.completedGreetings == 1)
-        print("Anonymous arrival stability, stale camera, departure, cooldown, Stop and speech receipt passed.")
+        precondition(!visit.didFinishSpeaking(at: 158, microphoneGeneration: 4))
+        for greeting in ["Hello!", "Hi", "Hey there.", "Rob, hello", "Hi there, Rob!", "Hello back",
+                         "What's the weather?", "What brings you here?", "It's lovely to see you"] {
+            visit.didQueue(at: 200)
+            precondition(!visit.consumeGreetingReply(greeting, at: 200.2, microphoneGeneration: 4))
+            precondition(visit.didFinishSpeaking(at: 201, microphoneGeneration: 4))
+            precondition(!visit.consumeGreetingReply("…", at: 202, microphoneGeneration: 4))
+            precondition(visit.consumeGreetingReply(greeting, at: 210.99, microphoneGeneration: 4))
+            precondition(!visit.consumeGreetingReply(greeting, at: 210.99, microphoneGeneration: 4))
+        }
+        precondition(visit.completedGreetings == 9)
+        visit.didQueue(at: 220)
+        precondition(visit.didFinishSpeaking(at: 221, microphoneGeneration: 4))
+        precondition(!visit.consumeGreetingReply("hello", at: 231, microphoneGeneration: 4))
+        visit.didQueue(at: 240)
+        precondition(visit.didFinishSpeaking(at: 241, microphoneGeneration: 4))
+        precondition(!visit.consumeGreetingReply("hello", at: 242, microphoneGeneration: 5))
+        precondition(!visit.consumeGreetingReply("hello", at: 243, microphoneGeneration: 4))
+        visit.didQueue(at: 260)
+        precondition(visit.didFinishSpeaking(at: 261, microphoneGeneration: 5))
+        visit.dismissVisit()
+        precondition(!visit.consumeGreetingReply("hello", at: 262, microphoneGeneration: 5))
+        print("Visitor arrival, speech receipt, one-use greeting reply, timeout, recording change and Stop passed.")
     }
 }

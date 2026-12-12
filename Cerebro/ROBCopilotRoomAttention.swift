@@ -138,19 +138,58 @@ final class ROBVisitorGreeting: NSObject {
     private var intervalStart: TimeInterval = 0
     private var dismissed = false
     private var nextGreeting: TimeInterval = 0
+    private var greetingQueued = false
+    private var replyDeadline: TimeInterval?
+    private var replyMicrophoneGeneration: UInt = 0
     @objc private(set) var completedGreetings = 0
 
     @objc func dismissVisit() {
         dismissed = true
         occupied = nil
+        cancelGreetingReply()
     }
 
     @objc func didQueue(at now: TimeInterval) {
         dismissed = true
         nextGreeting = now + 60
+        replyDeadline = nil
+        greetingQueued = true
     }
 
-    @objc func didFinishSpeaking() { completedGreetings += 1 }
+    @objc func cancelGreetingReply() {
+        greetingQueued = false
+        replyDeadline = nil
+    }
+
+    @objc(didFinishSpeakingAt:microphoneGeneration:)
+    func didFinishSpeaking(at now: TimeInterval, microphoneGeneration: UInt) -> Bool {
+        guard greetingQueued else { return false }
+        greetingQueued = false
+        completedGreetings += 1
+        replyDeadline = now + 10
+        replyMicrophoneGeneration = microphoneGeneration
+        return true
+    }
+
+    @objc(consumeGreetingReply:at:microphoneGeneration:)
+    func consumeGreetingReply(_ text: String, at now: TimeInterval, microphoneGeneration: UInt) -> Bool {
+        guard let deadline = replyDeadline else { return false }
+        guard now < deadline, microphoneGeneration == replyMicrophoneGeneration else {
+            replyDeadline = nil
+            return false
+        }
+        guard text.rangeOfCharacter(from: .alphanumerics) != nil else { return false }
+        replyDeadline = nil
+        return true
+    }
+
+    @objc(isGreetingReply:)
+    static func isGreetingReply(_ text: String) -> Bool {
+        var words = text.lowercased().split { !$0.isLetter && !$0.isNumber }
+        if words.first == "rob" { words.removeFirst() }
+        if words.last == "rob" { words.removeLast() }
+        return ["hello", "hello there", "hello back", "hi", "hi there", "hey there"].contains(words.joined(separator: " "))
+    }
 
     @objc func hasArrival(at now: TimeInterval) -> Bool {
         hasArrival(in: ROBCopilotRoomAttention.scene(), at: now)

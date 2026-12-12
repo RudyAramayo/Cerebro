@@ -424,6 +424,8 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 @property (nonatomic, strong) NSUUID *copilotMayStartAttentionAfterReply;
 @property (nonatomic, strong) ROBPersonTrackingObservation *copilotCameraPerson;
 @property (nonatomic, strong) ROBVisitorGreeting *visitorGreeting;
+@property (nonatomic, strong) NSUUID *visitorReplyInteraction;
+@property (nonatomic, assign) NSUInteger visitorReplyMicrophoneGeneration;
 @property (nonatomic) BOOL copilotPreviewRunning;
 @property (readwrite, retain) ROBInsta360DiagnosticsWindowController *insta360DiagnosticsWindowController;
 @property (readwrite, retain) ROBMessagesWorkspaceViewController *messagesWorkspaceViewController;
@@ -3515,6 +3517,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 {
     if (!ROBVisitorGreeting.enabled) {
         self.visitorGreeting = nil;
+        if ([self.visitorReplyInteraction isEqual:self.copilotVoiceInteractionID])
+            [self closeCopilotVoiceConversationWithAcknowledgement:NO];
         return;
     }
     if (self.runtimeIsShuttingDown || ROBCameraPower.isStandby) return;
@@ -3526,11 +3530,14 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
     NSString *greeting = @"Hello!";
     ROBVisitorGreeting *visit = self.visitorGreeting;
+    NSUInteger microphone = self.speechBox.captureGeneration;
     BOOL queued = [self.speechBox sayCopilotReadback:greeting completion:^(BOOL finished) {
-        if (!finished || self.visitorGreeting != visit) return;
-        [visit didFinishSpeaking];
+        if (!finished || self.visitorGreeting != visit || !ROBVisitorGreeting.enabled ||
+            self.runtimeIsShuttingDown || ROBCameraPower.isStandby || !self.speechBox.isLocalCopilotVoiceReady ||
+            self.speechBox.captureGeneration != microphone ||
+            ![visit didFinishSpeakingAt:NSProcessInfo.processInfo.systemUptime microphoneGeneration:microphone]) return;
         [self appendConversationText:greeting fromUser:NO];
-        [self publishCopilotVoiceStatus:@"Greeted someone in view."];
+        [self publishCopilotVoiceStatus:@"Greeted someone in view. Listening for a reply."];
     }];
     if (queued) [visit didQueueAt:now];
 }
@@ -3759,7 +3766,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     BOOL queued = [self.speechBox sayCopilotReadback:reply completion:^(BOOL finished) {
         if (![interaction isEqual:self.copilotVoiceInteractionID]) return;
         [self armCopilotConversationIdleTimer:interaction awaitingFirstRequest:NO];
-        if (finished) [self beginAutomaticCameraAttentionForInteraction:interaction];
+        if (finished && [interaction isEqual:self.copilotMayStartAttentionAfterReply])
+            [self beginAutomaticCameraAttentionForInteraction:interaction];
     }];
     if (!queued) [self armCopilotConversationIdleTimer:interaction awaitingFirstRequest:NO];
 }
@@ -3788,12 +3796,14 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (void)setCopilotVoiceInteractionID:(NSUUID *)interaction
 {
+    if (![interaction isEqual:_copilotVoiceInteractionID]) self.visitorReplyInteraction = nil;
     _copilotVoiceInteractionID = interaction;
     if (!interaction) [self.spokenInformation cancel];
 }
 
 - (void)closeCopilotVoiceConversationWithAcknowledgement:(BOOL)acknowledge
 {
+    [self.visitorGreeting cancelGreetingReply];
     BOOL pending = self.copilotSpokenTurn || self.copilotReviewToken;
     BOOL active = self.copilotVoiceInteractionID || pending;
     if (!active && !self.copilotCameraSession) { return; }
@@ -3970,8 +3980,44 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     if (ROBLocalSpeechContainsPriorityStop(text)) { [self didRecognizeLocalPriorityStop:text]; return; }
     NSUInteger prefix = ROBLocalWakePrefixLength(text);
     BOOL addressed = prefix != NSNotFound;
+    if ([self.visitorReplyInteraction isEqual:self.copilotVoiceInteractionID]) {
+        if (!ROBVisitorGreeting.enabled || self.speechBox.captureGeneration != self.visitorReplyMicrophoneGeneration) {
+            [self closeCopilotVoiceConversationWithAcknowledgement:NO];
+        } else if ([ROBVisitorGreeting isGreetingReply:text]) return;
+    }
+    ROBVisitorGreeting *visit = self.visitorGreeting;
+    BOOL visitorReply = visit && ROBVisitorGreeting.enabled && !ROBCameraPower.isStandby &&
+        ![self copilotVoiceChannelOccupied] && !self.robAI.isMicrophoneConversationActive && !self.copilotCameraSession &&
+        ![ROBCopilotMotionReview isReviewPhrase:text] &&
+        [visit consumeGreetingReply:text at:NSProcessInfo.processInfo.systemUptime microphoneGeneration:self.speechBox.captureGeneration];
+    if (visitorReply && [ROBVisitorGreeting isGreetingReply:text]) {
+        NSUUID *interaction = NSUUID.UUID;
+        NSUInteger microphone = self.speechBox.captureGeneration;
+        self.copilotVoiceInteractionID = interaction;
+        self.visitorReplyInteraction = interaction;
+        self.visitorReplyMicrophoneGeneration = microphone;
+        self.copilotVoiceAttentionUntil = 0;
+        self.copilotMayStartAttentionAfterReply = nil;
+        [self appendConversationText:text fromUser:YES];
+        NSString *reply = @"Hi! How can I help?";
+        [self publishCopilotVoiceStatus:reply];
+        BOOL queued = [self.speechBox sayCopilotReadback:reply completion:^(BOOL finished) {
+            if (![interaction isEqual:self.copilotVoiceInteractionID]) return;
+            if (!finished || self.runtimeIsShuttingDown || !ROBVisitorGreeting.enabled || self.visitorGreeting != visit ||
+                ROBCameraPower.isStandby || !self.speechBox.isLocalCopilotVoiceReady || self.speechBox.captureGeneration != microphone) {
+                [self closeCopilotVoiceConversationWithAcknowledgement:NO];
+                return;
+            }
+            [self appendConversationText:reply fromUser:NO];
+            self.copilotVoiceAttentionUntil = DBL_MAX;
+            [self armCopilotConversationIdleTimer:interaction awaitingFirstRequest:NO];
+        }];
+        if (!queued) [self closeCopilotVoiceConversationWithAcknowledgement:NO];
+        return;
+    }
+    if (addressed) [visit cancelGreetingReply];
     if (addressed) [ROBCameraPower cancelPendingSleep];
-    if (!addressed && NSProcessInfo.processInfo.systemUptime >= self.copilotVoiceAttentionUntil) {
+    if (!addressed && !visitorReply && NSProcessInfo.processInfo.systemUptime >= self.copilotVoiceAttentionUntil) {
         if (self.stageShowCoordinator.isRunning) { [self inputText:text]; return; }
         if ([[ROBFaceRecognitionService shared] noteConversationTranscript:text]) { [self appendConversationText:text fromUser:YES]; }
         return;
@@ -3988,7 +4034,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     self.copilotVoiceAttentionUntil = DBL_MAX;
     if (self.copilotCameraSession.attention && self.copilotCameraSession.awaitingFilmingCue)
         [self endCopilotRoomAttention:@"Fresh speech took priority over the queued room-attention cue."];
-    self.copilotMayStartAttentionAfterReply = interaction;
+    BOOL visitorConversationOnly = visitorReply && !addressed;
+    self.copilotMayStartAttentionAfterReply = visitorConversationOnly ? nil : interaction;
     if (!command.length) {
         [self.spokenInformation cancel];
         // A wake alone opens the microphone. A first substantive turn can start
@@ -4001,7 +4048,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     }
     self.conversationHasStartedThisSession = YES;
     [self appendConversationText:text fromUser:YES];
-    NSString *desktopDraft = [ROBCopilotMotionReview desktopDraftFor:[@"Rob " stringByAppendingString:command]];
+    NSString *desktopDraft = visitorConversationOnly ? nil :
+        [ROBCopilotMotionReview desktopDraftFor:[@"Rob " stringByAppendingString:command]];
     if (desktopDraft) {
         [self.spokenInformation cancel];
         self.copilotMayStartAttentionAfterReply = nil;
@@ -4024,6 +4072,24 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     if (lookupStatus) {
         self.copilotMayStartAttentionAfterReply = nil;
         [self publishCopilotVoiceStatus:lookupStatus];
+        return;
+    }
+    if (visitorConversationOnly) {
+        self.copilotSpokenTurn = interaction;
+        self.visitorReplyInteraction = interaction;
+        self.visitorReplyMicrophoneGeneration = self.speechBox.captureGeneration;
+        [self publishCopilotVoiceStatus:@"Responding to your visitor reply on this Mac."];
+        [self.robAI replyToVisitorText:command completion:^(NSString *result) {
+            if (![interaction isEqual:self.copilotSpokenTurn] || ![interaction isEqual:self.copilotVoiceInteractionID]) return;
+            self.copilotSpokenTurn = nil;
+            if (!ROBVisitorGreeting.enabled || self.runtimeIsShuttingDown || self.speechBox.captureGeneration != self.visitorReplyMicrophoneGeneration) {
+                [self closeCopilotVoiceConversationWithAcknowledgement:NO];
+                return;
+            }
+            [self appendConversationText:result fromUser:NO];
+            [self publishCopilotVoiceStatus:result];
+            [self readCopilotConversationReply:result interaction:interaction];
+        }];
         return;
     }
     [self publishCopilotVoiceStatus:@"Spoken command received. Astra is responding."];
