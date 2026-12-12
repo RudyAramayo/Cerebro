@@ -243,7 +243,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     // A real spoken-origin delegate call skips only the approval challenge for pan/attention.
     // Simulate both filming transports separately to exercise cancellation and stale callbacks.
     Class notice = NSClassFromString(@"Cerebro.ROBCopilotFilmingNotice");
-    __block BOOL configured = YES;
+    __block BOOL configured = YES, announcementsEnabled = YES;
+    method_setImplementation(class_getClassMethod(notice, NSSelectorFromString(@"enabled")),
+        imp_implementationWithBlock(^BOOL(id receiver) { return announcementsEnabled; }));
     __block NSUInteger notices = 0;
     __block void (^sent)(BOOL) = nil;
     method_setImplementation(class_getClassMethod(notice, NSSelectorFromString(@"configured")),
@@ -286,6 +288,21 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(!serial.writes.count && [receipt[@"status"] isEqual:@"blocked"], @"accessory interlock after filming");
     serial = reset(controller); configured = NO; spokenRequest(left);
     check(!serial.writes.count && [receipt[@"status"] isEqual:@"blocked"], @"no configured group means no pan"); configured = YES;
+    announcementsEnabled = NO; configured = NO;
+    NSUInteger noticesBefore = notices;
+    serial = reset(controller); speech.cue = nil; spokenRequest(left);
+    check(serial.writes.count == 1 && notices == noticesBefore && !speech.cue &&
+          [receipt[@"status"] isEqual:@"commanded"], @"spoken pan without filming needs no group or cue");
+    serial = reset(controller); speech.isLocalCopilotVoiceReady = NO; spokenRequest(left);
+    check(!serial.writes.count && notices == noticesBefore && [receipt[@"status"] isEqual:@"blocked"],
+          @"spoken pan without filming still needs a live Stop microphone");
+    speech.isLocalCopilotVoiceReady = YES;
+    serial = reset(controller); frameTime = 0; spokenRequest(@{@"command":@"attention"});
+    check([receipt[@"room_attention"][@"active"] boolValue] && ![receipt[@"room_attention"][@"pending_filming_cue"] boolValue] &&
+          notices == noticesBefore && !serial.writes.count, @"optional filming opens bounded attention with no notice");
+    [controller closeCopilotVoiceConversationWithAcknowledgement:NO];
+    [controller setValue:interaction forKey:@"copilotSpokenTurn"]; [controller setValue:interaction forKey:@"copilotVoiceInteractionID"];
+    configured = YES; announcementsEnabled = YES;
     serial = reset(controller); serial.calibration = YES; NSUInteger prev = notices;
     spokenRequest(@{@"command":@"frame", @"viewpoint":@"hands"});
     check(grant && notices == prev && !serial.writes.count, @"lower/upper framing still reviewed in spoken conversations");

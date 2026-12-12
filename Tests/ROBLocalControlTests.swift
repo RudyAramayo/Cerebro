@@ -11,6 +11,7 @@ import Foundation
         }
         func rejected(_ run:()throws->Void) { do {try run();fatalError("Expected rejection")} catch {} }
         try admission.admit(request("status"),now:now)
+        try admission.admit(request("privacy.status"),now:now)
         try admission.admit(request("speech.status"),now:now)
         rejected {try admission.admit(request("speech.say"),now:now)}
         for (parameters, valid): ([String:Any], Bool) in [

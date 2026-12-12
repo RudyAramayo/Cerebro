@@ -232,6 +232,13 @@ import FoundationModels
         } else if normalized == "listening" {
             state = .healthy
             detail = "Listening for approved one-to-one Messages conversations."
+        } else if normalized == "checking messages automation" {
+            state = .working
+            detail = "Checking whether macOS permits Cerebro to reply."
+        } else if normalized == "waiting for messages automation" {
+            state = .degraded
+            // This state contains only the local permission timeout and retry interval.
+            detail = bounded(snapshot.detail)
         } else if normalized == "processing" || normalized == "starting" {
             state = .working
             detail = normalized == "starting"

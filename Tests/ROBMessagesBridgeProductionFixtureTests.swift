@@ -1430,6 +1430,86 @@ private struct ROBMessagesBridgeProductionFixtureTests {
         }
         try expect(delayedProbe.prompts == [false, false, false, false], "Startup requested a consent prompt")
 
+        // Exercise a real, disposable child process, with no Apple Events or personal inbox.
+        bridge.stop()
+        delayedBridge.stop()
+        let blockedReply = FixtureReplySender { _ in throw ROBMessagesReplyError.automationPermissionRequired }
+        let blockedAI = ROBMessagesAIResponder()
+        let startupProbe = FixtureAutomationProbe()
+        let recoveringProbe = FixtureAutomationProbe { call in
+            if call == 1 {
+                return ROBMessagesPassiveAutomationCheck.check(
+                    executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"], deadline: 0.05)
+            }
+            if call == 3 { return "Fixture Automation permission denied" }
+            return nil
+        }
+        let recovering = ROBMessagesBridge(
+            inbox: inbox, transcriptStore: transcriptStore, replySender: blockedReply, aiResponder: blockedAI,
+            automationRetryInterval: 0.35,
+            startupAutomationCheck: { askUser in
+                _ = startupProbe.check(askUser)
+                return recoveringProbe.check(askUser)
+            },
+            automationPermissionCheck: { recoveringProbe.check($0) }
+        )
+        recovering.start()
+        defer { recovering.stop() }
+        try await waitUntil("Stalled permission check did not time out") {
+            recovering.statusSnapshot().state == "Waiting for Messages Automation"
+        }
+        try expect(recovering.statusSnapshot().detail.contains("Cerebro Settings → Messages") &&
+                   recovering.privacyDiagnostics["automation"] as? String == "pending" &&
+                   blockedReply.snapshot().isEmpty && blockedAI.submissions.isEmpty,
+                   "A timed-out check hid the remedy or dispatched a turn")
+        try await waitUntil("Bridge did not recover when the delayed system grant returned") {
+            recovering.statusSnapshot().state == "listening"
+        }
+        try expect(recoveringProbe.prompts == [false, false], "Passive recovery requested consent")
+        try expect(recovering.privacyDiagnostics["automation"] as? String == "allowed" &&
+                   Set(recovering.privacyDiagnostics.keys) == ["enabled", "state", "automation"],
+                   "Read-only privacy diagnostics exposed identifiers, a false event, or a stale grant")
+        _ = try database.addMessage(guid: "revoked-synthetic-grant", text: "Synthetic question",
+                                    senderHandleRowID: owner, chatRowID: chatA, account: account)
+        try await waitUntil("Synthetic inbound message was not processed after recovery") {
+            blockedAI.submissions.count == 1
+        }
+        let request = blockedAI.submissions[0]
+        try expect(blockedAI.complete(contextID: request.contextID, response: "Synthetic answer"),
+                   "Synthetic responder was not connected")
+        try await waitUntil("A denied send left a stale permission grant") {
+            recovering.privacyDiagnostics["automation"] as? String == "denied"
+        }
+        try await waitUntil("Bridge did not notice restored permission") {
+            recovering.privacyDiagnostics["automation"] as? String == "allowed"
+        }
+        try expect(blockedReply.snapshot().isEmpty && blockedAI.submissions.count == 1 &&
+                   recoveringProbe.prompts == [false, false, false, false] && startupProbe.prompts == [false],
+                   "Recovery replayed a rejected send or prompted for permission")
+        let launch = ROBMessagesPassiveAutomationCheck.backgroundLaunchConfiguration()
+        try expect(!launch.activates && launch.hides && !launch.promptsUserIfNeeded &&
+                   !launch.createsNewApplicationInstance && !launch.addsToRecentItems,
+                   "An opted-in cold start could steal focus, duplicate Messages, or prompt")
+        recovering.stop()
+        let unavailable = FixtureAutomationProbe { _ in "Messages is unavailable. Open Messages, then check Automation access again." }
+        let passive = FixtureAutomationProbe { _ in "Messages is unavailable. Open Messages, then check Automation access again." }
+        let closed = ROBMessagesBridge(
+            inbox: inbox, transcriptStore: transcriptStore, replySender: blockedReply, aiResponder: blockedAI,
+            automationRetryInterval: 0.15, startupAutomationCheck: { unavailable.check($0) },
+            automationPermissionCheck: { passive.check($0) }
+        )
+        closed.start()
+        defer { closed.stop() }
+        try await waitUntil("A closed target did not finish a passive retry") {
+            passive.prompts.count >= 1 && closed.privacyDiagnostics["automation"] as? String == "unknown"
+        }
+        try expect(closed.privacyDiagnostics["state"] as? String == "Waiting for Messages Automation" &&
+                   closed.privacyDiagnostics["automation"] as? String == "unknown" && unavailable.prompts == [false],
+                   "A closed target was called denied or the bridge kept relaunching Messages")
+        let emptyResult = ROBMessagesPassiveAutomationCheck.check(
+            executable: URL(fileURLWithPath: "/usr/bin/true"), arguments: [], deadline: 1)
+        try expect(emptyResult != nil, "An unrelated process exit was treated as an Automation grant")
+
         print("ROB production Messages bridge fixtures passed")
     }
 

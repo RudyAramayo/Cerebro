@@ -83,6 +83,11 @@ import Foundation
 
 /// Uses a locally pinned group. AppleScript source is constant, and cue text is passed as data.
 @objcMembers final class ROBCopilotFilmingNotice: NSObject {
+    private static let enabledKey = "ROBCopilotFilmingAnnouncementsEnabled"
+    static var enabled: Bool {
+        get { UserDefaults.standard.bool(forKey: enabledKey) }
+        set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
+    }
     private static let idKey = "ROBCopilotFilmingChatID"
     private static let nameKey = "ROBCopilotFilmingGroupName"
     static var configuredName: String { UserDefaults.standard.string(forKey: nameKey) ?? "" }
@@ -147,7 +152,7 @@ import Foundation
     }
 
     static func sendCue(_ cue: String, completion: @escaping (Bool) -> Void) {
-        guard configured, let id = UserDefaults.standard.string(forKey: idKey),
+        guard enabled, configured, let id = UserDefaults.standard.string(forKey: idKey),
               cue.hasPrefix("Start filming now. "), cue.count <= 600 else { completion(false); return }
         run([configuredName, id, cue]) { completion($0 == id) }
     }

@@ -28,8 +28,8 @@ until an operator configures it locally.
    ROB in Messages**.
 8. To accept images, enable **Allow one image from approved Messages senders**.
    Cerebro analyzes eligible images on this Mac.
-9. Open **Services** and verify that **Messages AI Bridge** changes to
-   **Listening**. Replies use local inference. Administrator commands use the
+9. Open **Window → Service Status…** and expand **Connections → Messages AI Bridge**.
+   The card shows **Healthy** when it is listening. Replies use local inference. Administrator commands use the
    configured local command table.
 10. Optional: enable **Store encrypted transcript memory** and
    accept the retention/privacy warning. Click **View Transcripts…** in the
@@ -38,11 +38,13 @@ until an operator configures it locally.
    the stored transactions.
 
 At launch, an enabled bridge checks permission to control Messages in the
-background. The check does not open a permission prompt. While it is pending,
+background. An enabled bridge can open Messages once in the background after launch or manual re-enable. If you later quit Messages, reopen it to resume. Retries leave it closed. The check does not open a permission prompt. While it is pending,
 **Window → ChatGPT Copilot** remains available for typed commands and
 **Set Up Voice Input**. The bridge waits for its Automation and inbox access
 checks before entering **Listening**. To request Messages access, use
-**Request Messages Automation Access** in Cerebro’s Messages settings.
+**Request Messages Automation Access** in Cerebro’s Messages settings. If the passive check takes more than five seconds, Cerebro reports **Waiting for Messages Automation**. It retries without a new consent prompt after 10, 20 and 40 seconds, then every 60 seconds while the bridge is enabled.
+
+After an update, the read-only command `python3 Scripts/cerebroctl.py privacy.status` identifies the running app and reports its feature-specific permissions. The illustrated guide shows the native settings, wait state, missing permission and healthy result. [Check privacy access after reinstalling](chatgpt-copilot.md#check-privacy-access-after-reinstalling)
 
 The first successful start records the current Messages database high-water
 mark. It does not replay or answer existing conversation history.
@@ -205,7 +207,7 @@ shape. Non-image attachments and rich app-message payloads are never decoded.
 The Services card reports only state, counts, and event age. It does not expose
 message bodies, sender handles, account addresses, or provider error payloads.
 Expected states include Disabled, Configuration Required, Full Disk Access
-Required, Checking Messages Automation, Starting, Listening, Processing, Rate Limited, Automation Permission
+Required, Checking Messages Automation, Waiting for Messages Automation, Starting, Listening, Processing, Rate Limited, Automation Permission
 Required, AI Unavailable, Transcript Archive Error, and Error.
 
 If the card remains unavailable:

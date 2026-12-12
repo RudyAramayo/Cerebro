@@ -28,6 +28,44 @@ NSString * const ROBSpeechVoicePreferencesDidChangeNotification = @"ROBSpeechVoi
 NSString * const ROBSpeechAcknowledgementPhraseDefaultsKey = @"ROBSpokenAcknowledgementPhrase";
 NSString * const ROBDefaultSpeechAcknowledgementPhrase = @"I hear you.";
 
+// Meter the loudest input channel without retaining the samples. Multi-channel USB
+// devices can carry their microphone signal on a channel other than the first.
+static double ROBLocalInputRMSDBFS(AVAudioPCMBuffer *buffer)
+{
+    AVAudioFormat *format = buffer.format;
+    AVAudioFrameCount frames = buffer.frameLength;
+    AVAudioCommonFormat commonFormat = format.commonFormat;
+    if (!frames || !format.channelCount) return NAN;
+    const AudioBufferList *list = buffer.audioBufferList;
+    double loudestMeanSquare = 0;
+    for (UInt32 i = 0; i < list->mNumberBuffers; i++) {
+        const AudioBuffer audio = list->mBuffers[i];
+        if (!audio.mData || !audio.mNumberChannels) return NAN;
+        for (UInt32 channel = 0; channel < audio.mNumberChannels; channel++) {
+            double sum = 0;
+            for (AVAudioFrameCount frame = 0; frame < frames; frame++) {
+                size_t index = (size_t)frame * audio.mNumberChannels + channel;
+                double sample;
+                switch (commonFormat) {
+                    case AVAudioPCMFormatFloat32: sample = ((const float *)audio.mData)[index]; break;
+                    case AVAudioPCMFormatFloat64: sample = ((const double *)audio.mData)[index]; break;
+                    case AVAudioPCMFormatInt16: sample = ((const int16_t *)audio.mData)[index] / 32768.; break;
+                    case AVAudioPCMFormatInt32: sample = ((const int32_t *)audio.mData)[index] / 2147483648.; break;
+                    default: return NAN;
+                }
+                sum += sample * sample;
+            }
+            loudestMeanSquare = fmax(loudestMeanSquare, sum / frames);
+        }
+    }
+    return fmax(-120., 10. * log10(loudestMeanSquare));
+}
+
+static NSNumber *ROBLocalAgeMilliseconds(NSTimeInterval now, NSTimeInterval timestamp)
+{
+    return timestamp > 0 ? @(llround(fmax(0, now - timestamp) * 1000)) : @(-1);
+}
+
 NSUInteger ROBLocalWakePrefixLength(NSString *transcript)
 {
     if (!transcript.length) { return NSNotFound; }
@@ -175,6 +213,11 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 @property (atomic, weak) SFSpeechAudioBufferRecognitionRequest *endedLocalRequest;
 @property (atomic, assign) NSTimeInterval lastLocalBufferUptime;
 @property (atomic, assign) NSTimeInterval lastCaptureBufferUptime;
+@property (atomic, assign) double lastCaptureDBFS;
+@property (atomic, assign) NSTimeInterval lastInputSignalUptime;
+@property (nonatomic) NSTimeInterval lastLocalPartialUptime, lastLocalFinalUptime, lastAddressedFinalUptime, lastLocalErrorUptime;
+@property (nonatomic, copy) NSString *lastLocalFinalKind, *lastLocalErrorDomain;
+@property (nonatomic) NSInteger lastLocalErrorCode;
 @property (atomic, assign) NSUInteger captureGeneration;
 @property (nonatomic, strong) NSTimer *inputHealthTimer;
 @property (nonatomic, assign) NSTimeInterval inputUnhealthySince;
@@ -868,6 +911,25 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
             BOOL isFinal = result.isFinal;
             NSString *transcription = result.bestTranscription.formattedString;
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            if (transcription.length && isFinal) {
+                self.lastLocalFinalUptime = now;
+                if (self.isSpeaking || self.assistantStatusInputSuppressed || self.recognitionContainsSpeechOutput) {
+                    self.lastLocalFinalKind = @"during_output";
+                } else if (ROBLocalWakePrefixLength(transcription) != NSNotFound) {
+                    self.lastLocalFinalKind = @"starts_with_name";
+                    self.lastAddressedFinalUptime = now;
+                } else {
+                    self.lastLocalFinalKind = @"no_leading_name";
+                }
+            } else if (transcription.length) {
+                self.lastLocalPartialUptime = now;
+            }
+            if (error) {
+                self.lastLocalErrorUptime = now;
+                self.lastLocalErrorDomain = error.domain;
+                self.lastLocalErrorCode = error.code;
+            }
             if (!(error && isFinal && (ROBLocalPowerPhrase(transcription) || ROBLocalSleepContinuation(transcription))))
                 [self processLocalRecognitionTranscript:transcription isFinal:isFinal generation:generation];
 
@@ -1015,11 +1077,23 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     // The recognizer can temporarily report just the name in a continuous command.
     // Give it the same revision time as ordinary dictation before forcing an endpoint.
     NSTimeInterval silence = pendingAnswer ? 0.75 : 1.2;
-    self.debounceSpeechInputTimer = [NSTimer scheduledTimerWithTimeInterval:silence repeats:NO block:^(NSTimer *timer) {
+    // Text updates can stall while a person is still speaking. Preserve those next
+    // words, with a bounded extension for rooms where the background is always loud.
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + silence + 2;
+    self.debounceSpeechInputTimer = [NSTimer timerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *timer) {
         if (self.isShuttingDown || self.assistantStatusInputSuppressed || self.isSpeaking ||
-            self.recognitionContainsSpeechOutput || generation != self.recognitionGeneration) { return; }
+            self.recognitionContainsSpeechOutput || generation != self.recognitionGeneration) {
+            [timer invalidate];
+            return;
+        }
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        NSTimeInterval lastSignal = self.lastInputSignalUptime;
+        if (!pendingAnswer && now < deadline && lastSignal > 0 && now - lastSignal < 0.45) return;
+        [timer invalidate];
         [self endLocalRecognitionInput];
     }];
+    self.debounceSpeechInputTimer.fireDate = [NSDate dateWithTimeIntervalSinceNow:silence];
+    [NSRunLoop.mainRunLoop addTimer:self.debounceSpeechInputTimer forMode:NSRunLoopCommonModes];
 }
 
 - (void)processCapturedMicrophoneBuffer:(AVAudioPCMBuffer *)buffer
@@ -1097,7 +1171,11 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         [inputNode installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
             __strong typeof(weakSelf) self = weakSelf;
             if (!self || generation != self.captureGeneration || buffer.frameLength == 0) { return; }
-            self.lastCaptureBufferUptime = NSProcessInfo.processInfo.systemUptime;
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            double dbfs = ROBLocalInputRMSDBFS(buffer);
+            self.lastCaptureDBFS = dbfs;
+            if (dbfs >= -45.) self.lastInputSignalUptime = now;
+            self.lastCaptureBufferUptime = now;
             SFSpeechAudioBufferRecognitionRequest *request = self.speechRequest;
             [self processCapturedMicrophoneBuffer:buffer];
             if (request && generation == self.captureGeneration && request == self.speechRequest &&
@@ -1387,9 +1465,21 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
 - (NSDictionary *)copilotVoiceInputDiagnostics
 {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    double dbfs = self.lastCaptureDBFS;
+    BOOL recentTap = self.lastCaptureBufferUptime > 0 && now - self.lastCaptureBufferUptime < 1.5;
     return @{@"microphone_engine":@(self.audioEngine.isRunning), @"microphone_tap":@(self.microphoneTapInstalled),
              @"input_frames_recent":@([self localSpeechRequestReceivesAudio]),
-             @"tap_frames_recent":@(self.lastCaptureBufferUptime > 0 && NSProcessInfo.processInfo.systemUptime - self.lastCaptureBufferUptime < 1.5),
+             @"tap_frames_recent":@(recentTap),
+             @"tap_rms_dbfs": recentTap && isfinite(dbfs) ? @(lround(dbfs)) : NSNull.null,
+             @"tap_last_signal_age_ms": ROBLocalAgeMilliseconds(now, self.lastInputSignalUptime),
+             @"asr_last_partial_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalPartialUptime),
+             @"asr_last_final_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalFinalUptime),
+             @"asr_last_final_kind": self.lastLocalFinalKind ?: @"none",
+             @"asr_last_addressed_final_age_ms": ROBLocalAgeMilliseconds(now, self.lastAddressedFinalUptime),
+             @"asr_last_error_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalErrorUptime),
+             @"asr_last_error_domain": self.lastLocalErrorDomain ?: @"",
+             @"asr_last_error_code": @(self.lastLocalErrorCode),
              @"input_repair_attempts":@(self.inputRepairAttempts),
              @"speech_authorized":@([SFSpeechRecognizer authorizationStatus] == SFSpeechRecognizerAuthorizationStatusAuthorized),
              @"on_device_request":@(self.speechRequest.requiresOnDeviceRecognition),
@@ -1411,6 +1501,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     BOOL acceptingAudio = self.task && (self.task.state == SFSpeechRecognitionTaskStateStarting ||
                                         self.task.state == SFSpeechRecognitionTaskStateRunning);
     return NSThread.isMainThread && !self.isShuttingDown && !self.hologramRecordingOwnsMicrophone &&
+        !self.isSpeaking && !self.assistantStatusInputSuppressed && !self.recognitionContainsSpeechOutput &&
         !self.localRecognitionUnavailable && self.microphoneTapInstalled && self.audioEngine.isRunning &&
         self.speechRecognizer.isAvailable && self.speechRecognizer.supportsOnDeviceRecognition &&
         self.speechRequest.requiresOnDeviceRecognition && acceptingAudio && [self localSpeechRequestReceivesAudio] &&

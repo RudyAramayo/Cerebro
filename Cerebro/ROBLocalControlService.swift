@@ -1,5 +1,8 @@
 import Cocoa
 import CoreFoundation
+import AVFoundation
+import Speech
+import ApplicationServices
 
 /// Local commands enter the same native executors as the access panel. Camera
 /// pixels and telemetry never pass through accessibility or a cloud service.
@@ -72,6 +75,16 @@ import CoreFoundation
             try admission.admit(request)
             switch operation {
             case "status": try request.only([]); finish(.success(status()))
+            case "privacy.status":
+                try request.only([])
+                Task { @MainActor in
+                    let bridge = ROBMessagesBridge.shared.privacyDiagnostics
+                    ROBPrivacyInspection.shared.read(checkInbox: bridge["enabled"] as? Bool == true) { permissions in
+                        finish(.success(["permissions": permissions, "messages_bridge": bridge,
+                                         "bundle_path": Bundle.main.bundlePath,
+                                         "pid": ProcessInfo.processInfo.processIdentifier]))
+                    }
+                }
             case "speech.say":
                 let text = try request.assistantSpeechText()
                 guard let speech else { throw ROBLocalControlError("Native speech is unavailable") }
@@ -320,5 +333,76 @@ import CoreFoundation
             "passive_hardware_startup":UserDefaults.standard.bool(forKey:"ROBPassiveHardwareStartup"),
             "quiet_diagnostics":UserDefaults.standard.bool(forKey:"ROBLowOverheadDiagnostics"),
             "camera_budget_profile":"front_rgbd_plus_insta360_panorama","runtime_network":"local_robot_LAN_only; CLI and mission do not require cloud inference"]
+    }
+}
+
+/// Query permission state from the running GUI application's identity. Slow privacy
+/// services must neither block robot control nor accumulate repeated background work.
+@MainActor private final class ROBPrivacyInspection {
+    static let shared = ROBPrivacyInspection()
+    private var running = Set<String>()
+    private var values: [String: String] = [:]
+    private var refreshed: [String: Date] = [:]
+
+    nonisolated private static func captureStatus(_ media: AVMediaType) -> String {
+        switch AVCaptureDevice.authorizationStatus(for: media) {
+        case .authorized: return "allowed"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        case .notDetermined: return "not_requested"
+        @unknown default: return "unknown"
+        }
+    }
+
+    func read(checkInbox: Bool, completion: @escaping ([String: String]) -> Void) {
+        var checks: [String: @Sendable () -> String] = [
+            "microphone": { Self.captureStatus(.audio) },
+            "camera": { Self.captureStatus(.video) },
+            "speech_recognition": {
+                switch SFSpeechRecognizer.authorizationStatus() {
+                case .authorized: return "allowed"
+                case .denied: return "denied"
+                case .restricted: return "restricted"
+                case .notDetermined: return "not_requested"
+                @unknown default: return "unknown"
+                }
+            },
+            "accessibility": { AXIsProcessTrusted() ? "allowed" : "not_allowed" },
+            "screen_capture": { CGPreflightScreenCaptureAccess() ? "allowed" : "not_allowed" }
+        ]
+        if checkInbox {
+            checks["messages_inbox"] = {
+                do {
+                    _ = try ROBMessagesSQLiteInbox().highestRowID()
+                    return "readable"
+                } catch ROBMessagesInboxError.fullDiskAccessRequired {
+                    return "full_disk_access_required"
+                } catch {
+                    return "unavailable"
+                }
+            }
+        }
+        let keys = Array(checks.keys)
+        for (key, query) in checks where !running.contains(key) {
+            if let previous = refreshed[key], Date().timeIntervalSince(previous) < 1 { continue }
+            running.insert(key)
+            values.removeValue(forKey: key)
+            DispatchQueue.global(qos: .utility).async {
+                let value = query()
+                DispatchQueue.main.async {
+                    self.values[key] = value
+                    self.refreshed[key] = Date()
+                    self.running.remove(key)
+                }
+            }
+        }
+
+        // Take a bounded snapshot even if a system service never answers. Each
+        // unfinished call remains the sole probe for that permission until it returns.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) {
+            var result = Dictionary(uniqueKeysWithValues: keys.map { ($0, self.values[$0] ?? "pending") })
+            if !checkInbox { result["messages_inbox"] = "bridge_disabled" }
+            completion(result)
+        }
     }
 }

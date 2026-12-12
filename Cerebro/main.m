@@ -17,6 +17,7 @@
 
 static int ROBCerebroInstanceLock = -1;
 extern char **environ;
+extern int32_t ROBCerebroCheckMessagesAutomation(int32_t startMessages);
 
 static void ROBPrepareForXcodeDebugging(void) {
     NSString *domainTarget = [NSString stringWithFormat:@"gui/%u/com.orbitusrobotics.Cerebro.keepalive", getuid()];
@@ -74,6 +75,12 @@ static BOOL ROBAcquireCerebroInstanceLock(void) {
 
 int main(int argc, const char * argv[]) {
     @autoreleasepool {
+        if (argc == 2 && strcmp(argv[1], "--check-messages-automation") == 0) {
+            return ROBCerebroCheckMessagesAutomation(0);
+        }
+        if (argc == 2 && strcmp(argv[1], "--start-messages-bridge") == 0) {
+            return ROBCerebroCheckMessagesAutomation(1);
+        }
         if ([NSProcessInfo.processInfo.environment[@"CEREBRO_XCODE_DEBUG_SESSION"] boolValue]) {
             ROBPrepareForXcodeDebugging();
         }

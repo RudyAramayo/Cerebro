@@ -42,8 +42,12 @@ class BuildInstallTests(unittest.TestCase):
         self.sign(app)
         return app
 
-    def sign(self, app):
-        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(app)],
+    def sign(self, app, requirement=None):
+        # Temporary fixtures have no Apple certificate. Give these builds a stable
+        # test requirement so an update can exercise both directions of matching.
+        requirement = requirement or 'identifier "{}"'.format(installer.BUNDLE_ID)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-",
+                        "-r", "=designated => " + requirement, str(app)],
                        check=True, capture_output=True)
 
     def install_previous(self):
@@ -67,6 +71,19 @@ class BuildInstallTests(unittest.TestCase):
             installer.install(self.source, self.destination)
         self.assertEqual((self.destination / "Contents/Resources/version.txt").read_text(), "old build")
         installer.verify_bundle(self.destination)
+
+    def test_incompatible_designated_requirement_preserves_installed_build(self):
+        self.install_previous()
+        self.sign(self.source, 'identifier "{}" and info[CFBundleVersion] = "2"'.format(installer.BUNDLE_ID))
+        with self.assertRaisesRegex(ValueError, "incompatible signing identities"):
+            installer.install(self.source, self.destination)
+        self.assertEqual((self.destination / "Contents/Resources/version.txt").read_text(), "old build")
+
+    def test_unsigned_team_identity_is_rejected_at_robot_destination(self):
+        with mock.patch.object(installer, "ROBOT_INSTALL", self.destination):
+            with self.assertRaisesRegex(ValueError, "Orbitus-signed"):
+                installer.install(self.source, self.destination)
+        self.assertFalse(self.destination.exists())
 
     def test_post_install_failure_rolls_back(self):
         self.install_previous()

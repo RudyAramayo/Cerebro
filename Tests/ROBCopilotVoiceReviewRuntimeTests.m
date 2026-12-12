@@ -281,8 +281,12 @@ int main(int argc, char **argv) { @autoreleasepool {
     check((argc == 2 || argc == 3) && dlopen(argv[1], RTLD_NOW | RTLD_LOCAL) != NULL, @"load built application implementation");
     Class notice = NSClassFromString(@"Cerebro.ROBCopilotFilmingNotice");
     check(notice != Nil, @"load real destination class");
+    __block BOOL announcementsEnabled = YES;
+    __block BOOL configured = YES;
+    method_setImplementation(class_getClassMethod(notice, NSSelectorFromString(@"enabled")),
+                             imp_implementationWithBlock(^BOOL(id receiver) { return announcementsEnabled; }));
     method_setImplementation(class_getClassMethod(notice, NSSelectorFromString(@"configured")),
-                             imp_implementationWithBlock(^BOOL(id receiver) { return YES; }));
+                             imp_implementationWithBlock(^BOOL(id receiver) { return configured; }));
     method_setImplementation(class_getClassMethod(notice, NSSelectorFromString(@"sendCue:completion:")),
                              imp_implementationWithBlock(^(id receiver, NSString *cue, void (^done)(BOOL)) {
         sent++; filingResult = [done copy];
@@ -385,6 +389,32 @@ int main(int argc, char **argv) { @autoreleasepool {
     speech.completion(YES); speech.completion(YES);
     check(performed == 1 && replies == 0, @"exactly one simulated native dispatch");
 
+    announcementsEnabled = NO;
+    configured = NO;
+    propose(controller);
+    NSString *withoutNotice = answer(controller);
+    check(!sent && !performed && [speech.utterance.lowercaseString containsString:withoutNotice.lowercaseString],
+          @"disabling filming keeps the spoken challenge without a configured group");
+    speech.completion(YES);
+    speech.isLocalCopilotVoiceReady = NO;
+    [controller acceptLocalMicrophoneAuthorization:withoutNotice];
+    check(!performed && !sent, @"wait for Stop input after approval finalizes");
+    speech.isLocalCopilotVoiceReady = YES;
+    runForUptime(.2);
+    [controller acceptLocalMicrophoneAuthorization:withoutNotice];
+    check(performed == 1 && !sent && !replies, @"dispatch once after microphone rollover without filming");
+
+    propose(controller); speech.completion(YES);
+    speech.isLocalCopilotVoiceReady = NO;
+    [controller acceptLocalMicrophoneAuthorization:answer(controller)];
+    [controller acceptLocalMicrophoneAuthorization:@"ROB cancel"];
+    speech.isLocalCopilotVoiceReady = YES;
+    runForUptime(.2);
+    check(!performed && !sent && replies == 1, @"spoken cancellation revokes the approval while the input restarts");
+    announcementsEnabled = YES;
+    propose(controller);
+    check(!sent && !performed && [lastStatus isEqual:@"blocked"], @"opted-in announcements still require a verified group");
+    configured = YES;
     for (NSString *invalid in @[first, @"yes", @"ROB approve different phrase", @"ROB cancel"]) {
         propose(controller); speech.completion(YES);
         [controller acceptLocalMicrophoneAuthorization:invalid];

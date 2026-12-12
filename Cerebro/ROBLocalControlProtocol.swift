@@ -9,7 +9,7 @@ struct ROBLocalControlRequest {
     let parameters: [String: Any]
     let session: String?
     let sentAt: Double
-    static let readOperations: Set<String> = ["status", "speech.status", "camera.frame", "camera.depth", "animation.list", "mission.status", "mission.plan"]
+    static let readOperations: Set<String> = ["status", "privacy.status", "speech.status", "camera.frame", "camera.depth", "animation.list", "mission.status", "mission.plan"]
     static let operations = readOperations.union(["speech.say", "camera.demand", "runtime.profile", "motion.move", "arm.mode", "gripper.command", "animation.play", "neck.pose", "torso.configure", "torso.reference", "torso.turn", "mission.start", "mission.confirm_empty", "stop"])
     var mutates: Bool { !Self.readOperations.contains(operation) }
 

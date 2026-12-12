@@ -1398,6 +1398,7 @@ final class ROBMessagesSQLiteInbox: ROBMessagesInboxReading, @unchecked Sendable
 
 enum ROBMessagesReplyError: LocalizedError {
     case automationPermissionRequired
+    case messagesUnavailable
     case timedOut
     case failed(String)
 
@@ -1405,6 +1406,8 @@ enum ROBMessagesReplyError: LocalizedError {
         switch self {
         case .automationPermissionRequired:
             return "Automation permission is required to send replies through Messages."
+        case .messagesUnavailable:
+            return "Messages is closed. Open Messages to resume replies."
         case .timedOut:
             return "Messages did not finish sending the reply."
         case .failed(let detail):
@@ -1416,6 +1419,8 @@ enum ROBMessagesReplyError: LocalizedError {
         switch self {
         case .automationPermissionRequired:
             return "Automation permission is required."
+        case .messagesUnavailable:
+            return "Messages is closed."
         case .timedOut:
             return "Messages send timed out."
         case .failed(let detail):
@@ -1466,6 +1471,7 @@ final class ROBMessagesAppleScriptReplySender: ROBMessagesReplySending, @uncheck
       set expectedAccount to item 3 of argv
       set expectedSender to item 4 of argv
       set expectedAccountAliases to items 5 thru -1 of argv
+      if application id "com.apple.MobileSMS" is not running then error "Messages is closed" number -600
       tell application id "com.apple.MobileSMS"
         set matchingChats to every chat whose id is targetID
         if (count of matchingChats) is not 1 then error "Originating chat is unavailable"
@@ -1532,29 +1538,8 @@ final class ROBMessagesAppleScriptReplySender: ROBMessagesReplySending, @uncheck
               }) else {
             throw ROBMessagesReplyError.failed("The correlated reply was not safe plain text.")
         }
-        do {
-            try ROBAppleScriptPermissionProbe.requestControl(
-                application: "com.apple.MobileSMS",
-                script: """
-                tell application id "com.apple.MobileSMS"
-                  return name
-                end tell
-                """
-            )
-        } catch {
-            // Map permission probe failures into the same visible failure mode as runtime send failures.
-            if let probeError = error as? ROBAppleScriptPermissionProbeError {
-                switch probeError {
-                case .permissionRequired:
-                    throw ROBMessagesReplyError.automationPermissionRequired
-                case .applicationUnavailable:
-                    throw ROBMessagesReplyError.failed("Messages is currently unavailable.")
-                case .executionFailed(let detail):
-                    throw ROBMessagesReplyError.failed(detail)
-                }
-            }
-            throw ROBMessagesReplyError.failed(error.localizedDescription)
-        }
+        // The bridge checked Cerebro's grant before opening the route. macOS
+        // enforces Automation again on the bounded send to the correlated chat.
         let boundedReply = reply
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -1579,6 +1564,7 @@ final class ROBMessagesAppleScriptReplySender: ROBMessagesReplySending, @uncheck
             let data = errorPipe.fileHandleForReading.readDataToEndOfFile()
             let detail = String(data: data.prefix(1_024), encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unknown Apple Events error"
+            if detail.contains("(-600)") { throw ROBMessagesReplyError.messagesUnavailable }
             if detail.localizedCaseInsensitiveContains("not authorized") ||
                 detail.localizedCaseInsensitiveContains("not permitted") ||
                 detail.contains("-1743") {
@@ -1589,19 +1575,17 @@ final class ROBMessagesAppleScriptReplySender: ROBMessagesReplySending, @uncheck
     }
 }
 
-private enum ROBAppleScriptPermissionProbeError: Error {
-    case permissionRequired
-    case applicationUnavailable
-    case executionFailed(String)
-}
-
 private enum ROBAppleEventAutomationPermission {
     static func errorDescription(
         bundleIdentifier: String,
         applicationName: String,
         askUserIfNeeded: Bool
     ) -> String? {
-        let target = NSAppleEventDescriptor(bundleIdentifier: bundleIdentifier)
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+            .first(where: { !$0.isTerminated }) else {
+            return "\(applicationName) is unavailable. Open \(applicationName), then check Automation access again."
+        }
+        let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
         let status = AEDeterminePermissionToAutomateTarget(
             target.aeDesc,
             typeWildCard,
@@ -1623,86 +1607,76 @@ private enum ROBAppleEventAutomationPermission {
     }
 }
 
-private enum ROBAppleScriptPermissionProbe {
-    static func requestControl(application: String, script: String) throws {
-        if Thread.isMainThread {
-            try run(script: script)
-            return
-        }
-        var capturedError: Error?
-        DispatchQueue.main.sync {
-            do {
-                try run(script: script)
-            } catch {
-                capturedError = error
+// Run the passive check in the installed Cerebro executable. macOS can block
+// AEDeterminePermissionToAutomateTarget indefinitely, even with prompting disabled.
+enum ROBMessagesPassiveAutomationCheck {
+    static let argument = "--check-messages-automation"
+    static let startupArgument = "--start-messages-bridge"
+    static let timeout = "macOS did not finish checking Messages Automation."
+    private static let granted = "Cerebro.Messages.Automation.Granted"
+
+    // Invoked from main before the GUI, singleton lock or hardware startup.
+    @MainActor static func writeResult(startMessages: Bool) -> Int32 {
+        let identifier = "com.apple.MobileSMS"
+        if startMessages, ROBMessagesBridge.configuredEnabled(),
+           NSRunningApplication.runningApplications(withBundleIdentifier: identifier).allSatisfy(\.isTerminated),
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) {
+            // Only the first check of an enabled session may launch Messages.
+            // Later checks respect a user who has deliberately quit the app.
+            let opened = DispatchSemaphore(value: 0)
+            NSWorkspace.shared.openApplication(at: url, configuration: backgroundLaunchConfiguration()) { _, _ in
+                opened.signal()
             }
+            // NSWorkspace invokes this completion on a concurrent queue.
+            _ = opened.wait(timeout: .now() + 2.5)
         }
-        if let capturedError {
-            throw capturedError
+        if let error = ROBAppleEventAutomationPermission.errorDescription(
+            bundleIdentifier: "com.apple.MobileSMS", applicationName: "Messages", askUserIfNeeded: false
+        ) {
+            print(error)
+            return 1
         }
+        print(granted)
+        return 0
     }
 
-    private static func run(script: String) throws {
-        guard let appleScript = NSAppleScript(source: script) else {
-            throw ROBAppleScriptPermissionProbeError.executionFailed("The local AppleScript engine is unavailable.")
-        }
-        var error: NSDictionary?
-        _ = appleScript.executeAndReturnError(&error)
-        if error == nil {
-            return
-        }
-        throw mapped(error)
+    static func backgroundLaunchConfiguration() -> NSWorkspace.OpenConfiguration {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.hides = true
+        configuration.promptsUserIfNeeded = false
+        configuration.addsToRecentItems = false
+        return configuration
     }
 
-    private static func mapped(_ error: NSDictionary?) -> ROBAppleScriptPermissionProbeError {
-        let code = error?[NSAppleScript.errorNumber] as? Int
-        let detail = (error?[NSAppleScript.errorMessage] as? String) ?? "Unknown Apple Events error"
-        let lower = detail.lowercased()
-
-        let permissionSignals = [
-            "not authorized",
-            "not permitted",
-            "not allowed",
-            "automation permission",
-            "doesn’t have permission",
-            "does not have permission",
-        ]
-        if code == -1743 || permissionSignals.contains(where: { lower.contains($0) }) {
-            return .permissionRequired
+    static func check(executable: URL? = Bundle.main.executableURL,
+                      arguments: [String] = [argument], deadline: TimeInterval = 5) -> String? {
+        guard let executable else { return "The Cerebro executable is unavailable." }
+        let process = Process(), output = Pipe()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let completed = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in completed.signal() }
+        do { try process.run() } catch { return "Unable to start the Cerebro permission check." }
+        guard completed.wait(timeout: .now() + deadline) == .success else {
+            if process.isRunning { process.terminate() }
+            if completed.wait(timeout: .now() + 0.25) == .timedOut, process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
+            return timeout
         }
-
-        let availabilitySignals = [
-            "application isn’t running",
-            "application isn't running",
-            "application \"messages\" can’t be found",
-            "application \"messages\" can't be found",
-            "application \"com.apple.mobilesms\" can’t be found",
-            "application \"com.apple.mobilesms\" can't be found",
-            "application \"music\" can’t be found",
-            "application \"music\" can't be found",
-            "application \"com.apple.music\" can’t be found",
-            "application \"com.apple.music\" can't be found",
-            "doesn’t exist",
-            "not found",
-        ]
-        if availabilitySignals.contains(where: { lower.contains($0) }) {
-            return .applicationUnavailable
-        }
-
-        let bounded = Self.bounded(detail, maximum: 200)
-        return .executionFailed(bounded)
+        let data = output.fileHandleForReading.readData(ofLength: 2048)
+        let result = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if process.terminationStatus == 0 && result == granted { return nil }
+        return process.terminationStatus == 1 && !result.isEmpty ? result : "The Cerebro permission check returned no decision."
     }
+}
 
-    private static func bounded(_ value: String, maximum: Int) -> String {
-        let flattened = value
-            .unicodeScalars
-            .map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }
-            .joined()
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-        guard !flattened.isEmpty else { return "" }
-        return String(flattened.unicodeScalars.prefix(maximum).map(String.init).joined())
-    }
+@_cdecl("ROBCerebroCheckMessagesAutomation")
+@MainActor public func ROBCerebroCheckMessagesAutomation(_ startMessages: Int32) -> Int32 {
+    ROBMessagesPassiveAutomationCheck.writeResult(startMessages: startMessages != 0)
 }
 
 public struct ROBMessagesBridgeStatusSnapshot: Sendable {
@@ -1791,12 +1765,17 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
     private let administratorCommandExecutor: ROBMessagesAdministratorCommandExecuting
     private let aiResponder: ROBMessagesAIResponder
     private let automationPermissionCheck: @Sendable (_ askUserIfNeeded: Bool) -> String?
+    private let startupAutomationCheck: (@Sendable (_ askUserIfNeeded: Bool) -> String?)?
+    private var mayStartMessages = true
+    private let automationRetryInterval: TimeInterval
+    private var automationRetryAttempt = 0
     private let replyAuthorizationGate = ROBMessagesReplyAuthorizationGate()
     private let workerQueue = DispatchQueue(label: "com.orbitusrobotics.Cerebro.MessagesBridge")
     private var configuration: ROBMessagesBridgeConfiguration
     private var pollTimer: Timer?
     private var pollInFlight = false
     private var automationCheckInFlight = false
+    private var automationDecision = "unknown"
     private var requestedAutomationGeneration: UInt64?
     private var generation: UInt64 = 0
     private var cursor: Int64?
@@ -1823,12 +1802,8 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
             replySender: ROBMessagesAppleScriptReplySender(),
             administratorCommandExecutor: ROBMessagesZshAdministratorCommandExecutor(),
             aiResponder: ROBMessagesAIResponder(),
-            automationPermissionCheck: { askUserIfNeeded in
-                ROBAppleEventAutomationPermission.errorDescription(
-                    bundleIdentifier: "com.apple.MobileSMS",
-                    applicationName: "Messages",
-                    askUserIfNeeded: askUserIfNeeded
-                )
+            startupAutomationCheck: { _ in
+                ROBMessagesPassiveAutomationCheck.check(arguments: [ROBMessagesPassiveAutomationCheck.startupArgument])
             }
         )
     }
@@ -1841,13 +1816,10 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
         administratorCommandExecutor: ROBMessagesAdministratorCommandExecuting =
             ROBMessagesZshAdministratorCommandExecutor(),
         aiResponder: ROBMessagesAIResponder,
-        automationPermissionCheck: @escaping @Sendable (_ askUserIfNeeded: Bool) -> String? = {
-            askUserIfNeeded in
-            ROBAppleEventAutomationPermission.errorDescription(
-                bundleIdentifier: "com.apple.MobileSMS",
-                applicationName: "Messages",
-                askUserIfNeeded: askUserIfNeeded
-            )
+        automationRetryInterval: TimeInterval = 10,
+        startupAutomationCheck: (@Sendable (_ askUserIfNeeded: Bool) -> String?)? = nil,
+        automationPermissionCheck: @escaping @Sendable (_ askUserIfNeeded: Bool) -> String? = { _ in
+            ROBMessagesPassiveAutomationCheck.check()
         }
     ) {
         self.inbox = inbox
@@ -1856,6 +1828,8 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
         self.replySender = replySender
         self.administratorCommandExecutor = administratorCommandExecutor
         self.aiResponder = aiResponder
+        self.startupAutomationCheck = startupAutomationCheck
+        self.automationRetryInterval = automationRetryInterval
         self.automationPermissionCheck = automationPermissionCheck
         configuration = Self.loadConfiguration()
         administratorCommands = ROBMessagesAdministratorCommandStore.load()
@@ -1896,11 +1870,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
 
     /// Checks the current TCC decision without presenting a consent prompt.
     @objc public static func checkMessagesAutomationPermission() -> NSString? {
-        ROBAppleEventAutomationPermission.errorDescription(
-            bundleIdentifier: "com.apple.MobileSMS",
-            applicationName: "Messages",
-            askUserIfNeeded: false
-        ).map(NSString.init(string:))
+        ROBMessagesPassiveAutomationCheck.check().map(NSString.init(string:))
     }
 
     public static func configuredAccountIdentifier() -> String {
@@ -2006,6 +1976,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
     public func start() {
         guard !hasStarted else { return }
         hasStarted = true
+        mayStartMessages = true
         applyCurrentConfiguration()
     }
 
@@ -2041,7 +2012,9 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
     private func checkMessagesAutomationPermission() {
         guard !automationCheckInFlight, let checkingGeneration = requestedAutomationGeneration else { return }
         automationCheckInFlight = true
-        let automationPermissionCheck = self.automationPermissionCheck
+        automationDecision = "pending"
+        let automationPermissionCheck = (mayStartMessages ? startupAutomationCheck : nil) ?? self.automationPermissionCheck
+        mayStartMessages = false
         // Apple Events can wait indefinitely for the target application after login.
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let error = automationPermissionCheck(false)
@@ -2055,14 +2028,40 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
                 }
                 self.requestedAutomationGeneration = nil
                 if let error {
-                    self.state = "Automation permission required"
-                    self.detail = "Messages automation: \(error)"
+                    if error.localizedCaseInsensitiveContains("denied") {
+                        self.automationDecision = "denied"
+                    } else if error != ROBMessagesPassiveAutomationCheck.timeout &&
+                                !error.contains("not been granted yet") {
+                        self.automationDecision = "unknown"
+                    }
+                    let needsConsent = self.automationDecision == "denied" || error.contains("not been granted yet")
+                    self.state = needsConsent ? "Automation permission required" : "Waiting for Messages Automation"
+                    let delay = min(60, self.automationRetryInterval * Double(1 << self.automationRetryAttempt))
+                    self.automationRetryAttempt = min(3, self.automationRetryAttempt + 1)
+                    self.detail = "\(error) Retrying in \(Int(ceil(delay))) s. Open Cerebro Settings → Messages to request access."
                     self.publishStatus()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        guard let self, self.hasStarted, self.generation == checkingGeneration else { return }
+                        self.requestedAutomationGeneration = checkingGeneration
+                        self.checkMessagesAutomationPermission()
+                    }
                     return
                 }
+                self.automationDecision = "allowed"
                 self.startPollingAfterAutomationCheck(generation: checkingGeneration)
             }
         }
+    }
+
+    private func recheckMessagesAccess(_ result: Result<Void, Error>) {
+        guard case .failure(let error as ROBMessagesReplyError) = result else { return }
+        switch error {
+        case .automationPermissionRequired, .messagesUnavailable: break
+        case .timedOut, .failed: return
+        }
+        // Revoke active route generations immediately. A new read-only check
+        // can reopen the bridge when the operator restores the system grant.
+        applyCurrentConfiguration()
     }
 
     private func openSystemSettings(forPrivacySection section: String) -> Bool {
@@ -2122,6 +2121,18 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
                 self.publishStatus()
             }
         }
+    }
+
+    // Read only in-memory state; a diagnostic status request must never open
+    // the inbox, read the encrypted archive, launch Messages, or prompt.
+    @nonobjc var privacyDiagnostics: [String: Any] {
+        var result: [String: Any] = [
+            "enabled": configuration.enabled, "state": state,
+            "automation": configuration.enabled && hasStarted ? automationDecision : "disabled"
+        ]
+        if let lastInboundAt { result["last_accepted_at"] = lastInboundAt.timeIntervalSince1970 }
+        if let lastReplyAt { result["last_reply_at"] = lastReplyAt.timeIntervalSince1970 }
+        return result
     }
 
     public func statusSnapshot() -> ROBMessagesBridgeStatusSnapshot {
@@ -2299,6 +2310,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
                     self.detail = error.localizedDescription
                 }
                 self.publishStatus()
+                self.recheckMessagesAccess(result)
                 completion(result)
             }
         }
@@ -2333,6 +2345,8 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
 
     private func applyCurrentConfiguration() {
         requestedAutomationGeneration = nil
+        automationRetryAttempt = 0
+        automationDecision = "unknown"
         generation &+= 1
         let previousConfiguration = configuration
         let updatedConfiguration = Self.loadConfiguration()
@@ -2372,6 +2386,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
         aiResponder.shutdown()
 
         guard configuration.enabled else {
+            mayStartMessages = true
             hasRequestedFullDiskAccessPermission = false
             hasOpenedFullDiskAccessSettings = false
             state = "disabled"
@@ -2806,6 +2821,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
             detail = error.localizedDescription
         }
         publishStatus()
+        recheckMessagesAccess(result)
     }
 
     private func executeAdministratorCommand(_ pending: PendingAdministratorConfirmation) {
@@ -2888,6 +2904,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
                     self.detail = error.localizedDescription
                 }
                 self.publishStatus()
+                self.recheckMessagesAccess(result)
             }
         }
     }
@@ -3041,6 +3058,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
                 lastDeliveryError = "Unexpected Messages delivery error."
             }
             if case ROBMessagesReplyError.automationPermissionRequired = error {
+                automationDecision = "denied"
                 state = "Automation permission required"
             } else {
                 state = "error"
@@ -3053,6 +3071,7 @@ enum ROBMessagesOperatorReplyError: LocalizedError {
             detail = transcriptError.localizedDescription
         }
         publishStatus()
+        recheckMessagesAccess(result)
     }
 
     private func rememberMessageGUID(_ guid: String) {

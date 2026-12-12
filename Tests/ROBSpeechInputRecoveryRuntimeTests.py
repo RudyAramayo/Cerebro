@@ -29,10 +29,13 @@ assert "self.inputHealthTimer invalidate" in method(speech, "- (void)endRecogniz
 
 fixture = r'''
 #import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
 
+__METER__
 #import <Speech/SFSpeechRecognizer.h>
+#import <Speech/SFSpeechRecognitionTask.h>
 typedef void (^VoicePermissionReply)(SFSpeechRecognizerAuthorizationStatus);
 static VoicePermissionReply pendingPermission;
 static NSUInteger permissionCalls;
@@ -61,15 +64,23 @@ static SFSpeechRecognizerAuthorizationStatus authorization = SFSpeechRecognizerA
 @end
 @interface FixtureRequest:NSObject
 @property NSUInteger ends;
+@property BOOL requiresOnDeviceRecognition;
 - (void)endAudio;
 @end
 @implementation FixtureRequest
 - (void)endAudio { self.ends++; }
 @end
+@interface FixtureRecognizer:NSObject
+@property BOOL isAvailable, supportsOnDeviceRecognition;
+@property NSInteger state;
+@end
+@implementation FixtureRecognizer @end
 @interface Box:NSObject
 @property BOOL isShuttingDown, hologramRecordingOwnsMicrophone, localRecognitionUnavailable;
 @property BOOL recognizerStartInProgress, recognizerRestartScheduled, assistantStatusInputSuppressed, copilotSpeechStopOnly;
 @property BOOL microphoneTapInstalled, currentRequestFed;
+@property BOOL isSpeaking, recognitionContainsSpeechOutput;
+@property (strong) FixtureRecognizer *speechRecognizer, *task;
 @property BOOL speechAuthorizationInFlight, requestedInitialSpeechAuthorization;
 @property (copy) VoicePermissionReply voiceSetupCompletion;
 @property NSUInteger inputRepairAttempts, speechTears, audioTears, starts;
@@ -90,6 +101,7 @@ static SFSpeechRecognizerAuthorizationStatus authorization = SFSpeechRecognizerA
     return self;
 }
 __RECEIVES_AUDIO__
+__VOICE_READY__
 __END_INPUT__
 - (void)teardownSpeechRecognition { self.speechTears++; self.speechRequest=nil; self.currentRequestFed=NO; }
 - (void)teardownAudioCapture { self.audioTears++; self.microphoneTapInstalled=NO; self.lastCaptureBufferUptime=0; }
@@ -149,6 +161,33 @@ static void useImplementation(Method fixture, Method production, BOOL substitute
     else method_setImplementation(fixture, method_getImplementation(production));
 }
 int main(int argc, char **argv) { @autoreleasepool {
+    Box *ready = [Box new];
+    ready.task = ready.speechRecognizer = [FixtureRecognizer new];
+    ready.speechRecognizer.isAvailable = ready.speechRecognizer.supportsOnDeviceRecognition = YES;
+    ready.speechRequest.requiresOnDeviceRecognition = YES;
+    ready.lastFedLocalRequest = ready.speechRequest;
+    ready.lastLocalBufferUptime = NSProcessInfo.processInfo.systemUptime;
+    check([ready isLocalCopilotVoiceReady], @"Clean on-device listener did not report ready");
+    for (NSString *gate in @[@"isSpeaking", @"assistantStatusInputSuppressed", @"recognitionContainsSpeechOutput"]) {
+        [ready setValue:@YES forKey:gate];
+        check(![ready isLocalCopilotVoiceReady] && [ready localSpeechRequestReceivesAudio],
+              @"A Stop-only or contaminated recognition session advertised conversational readiness");
+        [ready setValue:@NO forKey:gate];
+    }
+    for (NSNumber *interleaved in @[@NO, @YES]) {
+        AVAudioFormat *format = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+            sampleRate:48000 channels:2 interleaved:interleaved.boolValue];
+        AVAudioPCMBuffer *pcm = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:128];
+        check(isnan(ROBLocalInputRMSDBFS(pcm)), @"No frames must not look like measured silence");
+        pcm.frameLength = 128;
+        for (int i = 0; i < 128; i++) {
+            pcm.floatChannelData[0][i * pcm.stride] = 0;
+            pcm.floatChannelData[1][i * pcm.stride] = 0;
+        }
+        check(ROBLocalInputRMSDBFS(pcm) == -120, @"Silent PCM did not meter at the floor");
+        for (int i = 0; i < 128; i++) pcm.floatChannelData[1][i * pcm.stride] = i % 2 ? .01 : -.01;
+        check(fabs(ROBLocalInputRMSDBFS(pcm) + 40) < .001, @"Missed signal on second PCM channel");
+    }
     if (argc == 2) {
         check(dlopen(argv[1], RTLD_NOW | RTLD_LOCAL) != NULL, @"Unable to load app binary");
         Class speech = NSClassFromString(@"ROBSpeechBox");
@@ -269,6 +308,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     puts("PASS synthetic microphone recovery: silent PCM, transient loss, dead running tap, missing final on ended ASR, missing or stale ASR, retry backoff, permission/lifecycle gates, Stop-only lane, cancelled challenge, four supervised body holds. No microphone or hardware was opened.");
 } }
 '''
+fixture = fixture.replace("__METER__", method(speech, "static double ROBLocalInputRMSDBFS(AVAudioPCMBuffer *buffer)"))
+fixture = fixture.replace("__VOICE_READY__", method(speech, "- (BOOL)isLocalCopilotVoiceReady")
+                          .replace("[SFSpeechRecognizer ", "[FixtureSpeechProvider "))
 for token, signature in [("__RECEIVES_AUDIO__", "- (BOOL)localSpeechRequestReceivesAudio"),
                          ("__END_INPUT__", "- (void)endLocalRecognitionInput")]:
     fixture = fixture.replace(token, method(speech, signature).replace("SFSpeechAudioBufferRecognitionRequest", "FixtureRequest"))
@@ -281,6 +323,6 @@ fixture = fixture.replace("__INTERRUPT__", method(controller, "- (void)localMicr
 with tempfile.TemporaryDirectory(prefix="rob-speech-recovery-") as temp:
     path = Path(temp)
     (path / "fixture.m").write_text(fixture)
-    subprocess.run(["xcrun", "clang", "-fobjc-arc", "-fblocks", "-framework", "Foundation",
+    subprocess.run(["xcrun", "clang", "-fobjc-arc", "-fblocks", "-framework", "Foundation", "-framework", "AVFoundation",
                     str(path / "fixture.m"), "-o", str(path / "fixture")], check=True)
     subprocess.run([str(path / "fixture"), *sys.argv[1:]], check=True)

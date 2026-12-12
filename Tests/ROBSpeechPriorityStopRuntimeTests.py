@@ -76,6 +76,7 @@ __MATCHER__
 @interface ROBSpeechBox:NSObject
 @property NSString *pendingLocalPowerCommand;
 @property BOOL deliveringLocalPowerWake;
+@property NSTimeInterval lastInputSignalUptime;
 - (BOOL)consumeLocalPowerCommand:(NSString *)command;
 - (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^)(BOOL))done;
 @property id<ROBSpeechDelegate> delegate;
@@ -262,6 +263,7 @@ __SPEECH_METHODS__
 @end
 @interface Main:NSObject<ROBSpeechDelegate>
 @property VisitorGreeting *visitorGreeting;
+@property NSOperation *spokenInformation;
 @property BOOL personHeadTrackingEnabled;
 @property NSUInteger powerRequests; @property NSString *lastPower;
 @property NSTimeInterval copilotVoiceAttentionUntil;

@@ -1691,12 +1691,19 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     });
 }
 
-// The existing Messages destination and spoken filming notice apply to conversational
-// pan too. The session itself reserves the camera and invalidates delayed callbacks.
+// The reserved session invalidates delayed callbacks when attention closes or the operator stops.
 - (void)cueConversationalCamera:(NSString *)cue session:(ROBCopilotCameraSession *)session perform:(void (^)(void))perform
 {
-    if (self.copilotReviewToken || !self.speechBox.isLocalCopilotVoiceReady || !ROBCopilotFilmingNotice.configured) {
-        [self finishCopilotCamera:@"blocked" detail:@"Conversational head motion needs a ready microphone, configured filming group and no pending motion review."];
+    if (self.copilotReviewToken || !self.speechBox.isLocalCopilotVoiceReady || self.speechBox.assistantStatusInputSuppressed) {
+        [self finishCopilotCamera:@"blocked" detail:@"Conversational head motion needs a ready microphone and no pending motion review."];
+        return;
+    }
+    if (!ROBCopilotFilmingNotice.enabled) {
+        perform();
+        return;
+    }
+    if (!ROBCopilotFilmingNotice.configured) {
+        [self finishCopilotCamera:@"blocked" detail:@"Verify a filming group in Astra Copilot settings to use filming announcements."];
         return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -1705,14 +1712,14 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
     });
     [ROBCopilotFilmingNotice sendCue:cue completion:^(BOOL sent) {
         if (self.copilotCameraSession != session || !session.awaitingFilmingCue) return;
-        if (!sent) {
+        if (!sent || !ROBCopilotFilmingNotice.enabled) {
             [self finishCopilotCamera:@"blocked" detail:@"The camera filming notice could not be sent."];
             return;
         }
         BOOL queued = [self.speechBox sayConversationalCameraFilmingCue:cue completion:^(BOOL spoken) {
             if (self.copilotCameraSession != session || !session.awaitingFilmingCue) return;
-            if (!spoken || !self.speechBox.isLocalCopilotVoiceReady || self.speechBox.assistantStatusInputSuppressed ||
-                self.copilotReviewToken) {
+            if (!spoken || !ROBCopilotFilmingNotice.enabled || !self.speechBox.isLocalCopilotVoiceReady ||
+                self.speechBox.assistantStatusInputSuppressed || self.copilotReviewToken) {
                 [self finishCopilotCamera:@"blocked" detail:@"The camera filming cue or local microphone was interrupted."];
                 return;
             }
@@ -1856,7 +1863,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         }
     };
     if (conversational && (orient || attention)) {
-        session.awaitingFilmingCue = YES;
+        session.awaitingFilmingCue = ROBCopilotFilmingNotice.enabled;
         self.copilotCameraSession = session;
         [self cueConversationalCamera:cue session:session perform:startSession];
     } else {
@@ -1994,7 +2001,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
                 @"can_campaign_active": @([campaign[@"state"] isEqual:@"active"]),
                 @"can_campaign_may_hold_payload": @([ROBControllerArmApproval shared].standingCanCampaignMayHoldPayload),
                 @"controller_approval_pending": @([ROBControllerArmApproval shared].isPending),
-                @"motion_authority": @"Each new copilot motion needs one fresh spoken challenge from the local microphone and the filming cue",
+                @"motion_authority": @"Reviewed motion needs a fresh spoken challenge from the local microphone. Filming announcements follow the operator setting.",
                 @"offline_pour_preview": @YES, @"physical_pour_available": @NO,
                 @"base_travel": @"Spoken start: up to 30 seconds, one meter, 10 percent speed; active sessions support bounded steering"});
         return;
@@ -2143,14 +2150,43 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     if (reply) { reply(@{@"status":status, @"detail":detail}); }
 }
 
+// A final approval can arrive while its recognition request is ending. Keep the
+// review revocable until the next on-device request can receive a spoken Stop.
+- (void)dispatchApprovedCopilotAction:(void (^)(void))perform token:(NSUUID *)token
+                    filmingAnnounced:(BOOL)announced microphoneDeadline:(NSTimeInterval)deadline
+{
+    if (![token isEqual:self.copilotReviewToken]) return;
+    if (self.runtimeIsShuttingDown || self.speechBox.assistantStatusInputSuppressed || self.speechBox.isSpeaking ||
+        announced != ROBCopilotFilmingNotice.enabled) {
+        [self finishCopilotReview:token status:@"blocked" detail:@"Voice review was interrupted or filming settings changed."];
+        return;
+    }
+    if (!self.speechBox.isLocalCopilotVoiceReady) {
+        if (NSProcessInfo.processInfo.systemUptime >= deadline) {
+            [self finishCopilotReview:token status:@"blocked" detail:@"The local microphone is unavailable for Stop."];
+        } else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                [self dispatchApprovedCopilotAction:perform token:token filmingAnnounced:announced microphoneDeadline:deadline];
+            });
+        }
+        return;
+    }
+    self.copilotReviewToken = nil;
+    self.copilotMotionReview = nil;
+    self.copilotReviewReply = nil;
+    [self publishCopilotVoiceStatus:@"Voice approval complete. Checking native motion conditions."];
+    perform();
+}
+
 - (void)reviewCopilotAction:(NSString *)action cue:(NSString *)cue perform:(void (^)(void))perform
                       reply:(void (^)(NSDictionary *))reply
 {
     [self clearLocalPowerWake];
     self.copilotMayStartAttentionAfterReply = nil;
-    if (self.copilotReviewToken || !self.speechBox.isLocalCopilotVoiceReady || !ROBCopilotFilmingNotice.configured) {
-        NSString *why = !ROBCopilotFilmingNotice.configured
-            ? @"Set the filming group in Astra Copilot settings before requesting motion."
+    BOOL missingFilmingGroup = ROBCopilotFilmingNotice.enabled && !ROBCopilotFilmingNotice.configured;
+    if (self.copilotReviewToken || !self.speechBox.isLocalCopilotVoiceReady || missingFilmingGroup) {
+        NSString *why = missingFilmingGroup
+            ? @"Verify a filming group in Astra Copilot settings to use filming announcements."
             : @"The local microphone is unavailable or a voice review is already active.";
         [self publishCopilotVoiceStatus:why];
         reply(@{@"status":@"blocked", @"detail":why});
@@ -2170,24 +2206,26 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
             return;
         }
         self.copilotVoiceDecision = nil;
+        if (!ROBCopilotFilmingNotice.enabled) {
+            [self dispatchApprovedCopilotAction:perform token:token filmingAnnounced:NO
+                            microphoneDeadline:NSProcessInfo.processInfo.systemUptime + 3.0];
+            return;
+        }
         [self publishCopilotVoiceStatus:@"Voice approval received. Sending the filming notice."];
         [ROBCopilotFilmingNotice sendCue:cue completion:^(BOOL sent) {
             if (![token isEqual:self.copilotReviewToken]) { return; }
-            if (!sent) {
+            if (!sent || !ROBCopilotFilmingNotice.enabled) {
                 [self finishCopilotReview:token status:@"blocked" detail:@"Filming notice or microphone unavailable. No action was dispatched."];
                 return;
             }
             BOOL queued = [self.speechBox sayCopilotCue:cue completion:^(BOOL spoken) {
                 if (![token isEqual:self.copilotReviewToken]) { return; }
-                if (!spoken || !self.speechBox.isLocalCopilotVoiceReady || self.speechBox.assistantStatusInputSuppressed) {
+                if (!spoken) {
                     [self finishCopilotReview:token status:@"blocked" detail:@"Filming cue interrupted. No action was dispatched."];
                     return;
                 }
-                self.copilotReviewToken = nil;
-                self.copilotMotionReview = nil;
-                self.copilotReviewReply = nil;
-                [self publishCopilotVoiceStatus:@"Filming cue complete. Checking native motion conditions."];
-                perform();
+                [self dispatchApprovedCopilotAction:perform token:token filmingAnnounced:YES
+                                microphoneDeadline:NSProcessInfo.processInfo.systemUptime];
             }];
             if (!queued) { [self finishCopilotReview:token status:@"blocked" detail:@"Filming cue unavailable. No action was dispatched."]; }
         }];
@@ -4175,6 +4213,9 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         NSString *decision = [self.copilotMotionReview decisionFor:transcript];
         if (self.copilotVoiceDecision && ![decision isEqual:@"unopened"]) { self.copilotVoiceDecision(decision); }
         else if ([ROBCopilotMotionReview isCancelPhrase:transcript]) {
+            if (self.copilotReviewToken) {
+                [self finishCopilotReview:self.copilotReviewToken status:@"cancelled" detail:@"The operator cancelled motion review."];
+            }
             [self.spokenInformation cancel];
             [self endCopilotRoomAttention:@"The operator cancelled room attention."];
             self.copilotSpokenTurn = nil;
@@ -4733,6 +4774,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         @"cameraPowerStatus": ROBCameraPower.statusText,
         @"lastCameraPowerOperation": ROBCameraPower.lastOperation,
         @"copilotVoiceInput": self.speechBox.copilotVoiceInputDiagnostics ?: @{},
+        @"copilotFilmingAnnouncementsEnabled": @(ROBCopilotFilmingNotice.enabled),
         @"copilotFilmingGroupConfigured": @(ROBCopilotFilmingNotice.configured),
         @"copilotVoiceReviewPending": @(self.copilotReviewToken != nil),
         @"cameraHoldAvailable": @(idle),

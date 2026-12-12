@@ -13,6 +13,9 @@ import tempfile
 
 
 BUNDLE_ID = "com.orbitusrobotics.Cerebro"
+ROBOT_INSTALL = Path("/Applications/Cerebro.app")
+ROBOT_SIGNER = ('anchor apple generic and identifier "{}" '
+                'and certificate leaf[subject.OU] = "975CAGD5EW"').format(BUNDLE_ID)
 
 
 def check_bundle_identity(app):
@@ -31,6 +34,22 @@ def check_bundle_identity(app):
 def verify_bundle(app):
     check_bundle_identity(app)
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+
+
+def designated_requirement(app):
+    result = subprocess.run(["/usr/bin/codesign", "--display", "-r-", str(app)],
+                            capture_output=True, text=True, check=True)
+    for line in result.stdout.splitlines():
+        if line.startswith("designated => "):
+            return line[len("designated => "):]
+    raise ValueError("Missing signing requirement in {}".format(app))
+
+
+def require_signer(app, requirement, detail):
+    result = subprocess.run(["/usr/bin/codesign", "--verify", "-R", "=" + requirement, str(app)],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError("{}: {}".format(detail, result.stderr.strip()))
 
 
 def swap_bundles(first, second):
@@ -67,7 +86,15 @@ def install(source, destination):
         try:
             subprocess.run(["/usr/bin/ditto", str(source), str(staged_app)], check=True)
             verify_bundle(staged_app)
+            if destination.parent.resolve() == ROBOT_INSTALL.parent.resolve() and destination.name == ROBOT_INSTALL.name:
+                require_signer(staged_app, ROBOT_SIGNER,
+                               "Use the robot's Orbitus-signed build for /Applications/Cerebro.app")
             if had_previous:
+                # macOS matches future versions against the requirement saved when the
+                # user granted access. Check both directions before exchanging bundles.
+                mismatch = "The builds have incompatible signing identities for macOS privacy access"
+                require_signer(staged_app, designated_requirement(destination), mismatch)
+                require_signer(destination, designated_requirement(staged_app), mismatch)
                 swap_bundles(staged_app, destination)
             else:
                 staged_app.rename(destination)

@@ -475,6 +475,17 @@ def main() -> None:
         "Bridge initialization no longer performs a non-prompting Messages Automation check",
     )
     require(
+        'if startMessages, ROBMessagesBridge.configuredEnabled()' in BRIDGE
+        and 'if application id "com.apple.MobileSMS" is not running then error' in BRIDGE,
+        "A disabled bridge or ordinary reply can relaunch Messages after the operator quits it",
+    )
+    require(
+        'normalized == "checking messages automation"' in STATUS
+        and 'normalized == "waiting for messages automation"' in STATUS
+        and "detail = bounded(snapshot.detail)" in STATUS,
+        "The Services panel lost the pending or timed-out Messages Automation state",
+    )
+    require(
         "ENABLE_HARDENED_RUNTIME = YES" in PROJECT,
         "The Cerebro target no longer enables the hardened runtime",
     )

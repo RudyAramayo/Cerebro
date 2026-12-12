@@ -9,6 +9,9 @@ import AppKit
 
 /// Maintains the existing settings-tab identity across upgrades.
 @objcMembers public final class ROBGeminiSettingsViewController: NSViewController {
+    private lazy var announce = NSButton(checkboxWithTitle: "Announce filming before motion", target: self, action: #selector(toggleAnnouncements(_:)))
+    private lazy var verify = NSButton(title: "Verify Group", target: self, action: #selector(verifyGroup(_:)))
+    private var verifying = false
     private let groupField = NSTextField()
     private let groupStatus = NSTextField(wrappingLabelWithString: "")
     public weak var controlDelegate: ROBGeminiRuntimeControlDelegate?
@@ -33,12 +36,8 @@ import AppKit
         groupField.stringValue = ROBCopilotFilmingNotice.configuredName
         groupField.setAccessibilityLabel("Filming group")
         groupField.widthAnchor.constraint(equalToConstant: 245).isActive = true
-        let verify = NSButton(title: "Verify Group", target: self, action: #selector(verifyGroup(_:)))
         let row = NSStackView(views: [groupField, verify])
-        groupStatus.stringValue = ROBCopilotFilmingNotice.configured
-            ? "Group saved. Cerebro checks the destination again when it sends the filming notice."
-            : "Before requesting motion, verify the group that should receive the filming notice."
-        let stack = NSStackView(views: [heading, description, open, groupLabel, row, groupStatus, retired])
+        let stack = NSStackView(views: [heading, description, open, announce, groupLabel, row, groupStatus, retired])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
@@ -49,20 +48,51 @@ import AppKit
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 24),
             description.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            retired.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            retired.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            groupStatus.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         view = content
+        updateFilmingControls()
     }
-    public func refreshSettings() { loadViewIfNeeded() }
+
+    public func refreshSettings() {
+        loadViewIfNeeded()
+        updateFilmingControls()
+    }
+
+    private func updateFilmingControls() {
+        let enabled = ROBCopilotFilmingNotice.enabled
+        announce.state = enabled ? .on : .off
+        groupField.isEnabled = enabled && !verifying
+        verify.isEnabled = enabled && !verifying
+        if !enabled {
+            groupStatus.stringValue = "Filming announcements are off. Motion uses its usual approval and readiness checks."
+        } else if verifying {
+            groupStatus.stringValue = "Verifying the group in Messages…"
+        } else {
+            groupStatus.stringValue = ROBCopilotFilmingNotice.configured
+                ? "ROB will message the saved group and speak the filming cue before motion."
+                : "Verify an iMessage group to use filming announcements."
+        }
+    }
+
+    @objc private func toggleAnnouncements(_ button: NSButton) {
+        ROBCopilotFilmingNotice.enabled = button.state == .on
+        updateFilmingControls()
+    }
 
     @objc private func verifyGroup(_ button: NSButton) {
-        button.isEnabled = false
-        groupField.isEnabled = false
+        guard ROBCopilotFilmingNotice.enabled, !verifying else { return }
+        verifying = true
+        updateFilmingControls()
         ROBCopilotFilmingNotice.configure(group: groupField.stringValue) { [weak self] ok in
-            button.isEnabled = true
-            self?.groupField.isEnabled = true
-            self?.groupStatus.stringValue = ok ? "Group verified and saved." :
-                "Group could not be verified. Check the exact name and Messages Automation permission. The saved destination is unchanged."
+            guard let self else { return }
+            verifying = false
+            updateFilmingControls()
+            if ROBCopilotFilmingNotice.enabled {
+                groupStatus.stringValue = ok ? "Group verified and saved." :
+                    "Group could not be verified. Check the exact name and Messages Automation permission. The saved destination is unchanged."
+            }
         }
     }
 

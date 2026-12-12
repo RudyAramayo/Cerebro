@@ -14,6 +14,7 @@ weights and Python dependencies must already be installed.
 
 ```sh
 Scripts/cerebroctl.py status
+Scripts/cerebroctl.py privacy.status
 Scripts/cerebroctl.py camera.demand --params '{"front":true,"panorama":true,"seconds":120}'
 Scripts/cerebroctl.py camera.frame --params '{"camera":"front","depth":true}'
 Scripts/cerebroctl.py camera.depth --params '{"camera":"front"}'
@@ -21,6 +22,8 @@ Scripts/cerebroctl.py camera.frame --params '{"camera":"panorama"}'
 Scripts/cerebroctl.py animation.list
 Scripts/cerebroctl.py mission.status
 ```
+
+The read-only `privacy.status` report identifies the live application path and process. `result.permissions` holds availability by feature and `result.messages_bridge` holds the bridge state and Automation decision. See the [illustrated post-install permission check](chatgpt-copilot.md#check-privacy-access-after-reinstalling) for pending results and recovery.
 
 ### Assistant status speech
 
