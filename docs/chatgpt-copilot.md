@@ -127,6 +127,8 @@ On one robot Mac, **Set Up Voice Input** immediately returned denied and the Spe
 
 ## 2. Wake ROB and keep talking
 
+To have ROB notice a visitor first, see [Greet people and turn toward them](#greet-people-and-turn-toward-them).
+
 1. Say **“Hey Rob.”** When Cerebro answers **“Listening,”** give a request such as **“Turn your head around as far as you can.”** A request can also follow “Hey Rob” in the same sentence. Head attention can begin with your next request. [If ROB misses your follow-up](#if-rob-misses-your-follow-up), check the voice status.
 2. After Cerebro answers, continue in your own words. You can say **“Say hello to Sam”**, **“Look over here,”** or **“What color is the card I’m holding?”** You can leave the Copilot window closed.
 3. Say **“stop listening”** or **“end conversation”** to close dialogue and end room attention. The Mac stays awake. An open conversation also returns to standby after 45 seconds without a new request. The timer pauses while Astra works and speaks. Say **“Hey Rob”** to start again. **“ROB stop”** requests an immediate robot hold. If the speech recognizer hears only **“stop”** first, Cerebro also requests a hold and ends the conversation. For a conversation-only close, say **“end conversation.”** To put the Mac to sleep, use the spoken power command below.
@@ -140,6 +142,36 @@ On one robot Mac, **Set Up Voice Input** immediately returned denied and the Spe
 *After the conversation closes, say “Hey Rob” to start the next one.*
 
 If **Voice commands** shows **Waiting for local microphone input**, check the selected microphone and its input level in **System Settings → Sound → Input**. Check **System Settings → Privacy & Security → Microphone** for microphone access. For speech access, follow **Set up voice input on this Mac** above. Then say **“Hey Rob”** again. Apple recognizes speech on the Mac. Conversation requests go to the ChatGPT account used by Codex. Cerebro handles wake, stop and power commands locally. Nearby voices can be heard during an open conversation. For actions that require approval, Cerebro accepts a fresh final microphone transcript containing the spoken challenge. It does not authenticate the speaker.
+
+### Greet people and turn toward them
+
+1. **Enable the greeting.** Open **Window → ChatGPT Copilot**. Under **Voice commands**, select **Greet people on sight**. The checkbox starts off and remembers your choice. Clear it to silence arrival greetings.
+
+![Voice commands shows Set Up Voice Input and an unchecked Greet people on sight checkbox.](images/chatgpt-copilot/social-greeting-control.webp)
+
+*Select Greet people on sight to enable a local greeting. This native panel shows the default setting.*
+
+2. **Try a visit.** With the front camera awake and **End allocation** disabled, step into view for about two seconds. ROB says “Hi there! Say Hey Rob if you’d like to chat” once per visit. Local body detection and speech run on the Mac. This greeting needs no face enrollment, image upload or AI credits. Saying **“Hey Rob”** begins an ordinary Copilot conversation, whose model replies can use credits.
+
+![Greet people on sight is checked. The message below says that ROB greeted someone in view.](images/chatgpt-copilot/social-greeting-spoken.webp)
+
+*After local speech finishes, the voice status confirms the greeting. This native panel shows a simulated completion.*
+
+   If ROB stays quiet, open **Camera Capture** and check that the front view changes. Let any current speech, motion or autonomous camera session finish. To try a second arrival, give the camera ten continuous seconds with nobody in view and allow at least one minute between greetings. A lost camera feed does not count as an empty room.
+
+3. **Restore the neck pose.** With the neck powered and its path clear, open **Settings → Arms** and select **Run saved neck startup sequence after connecting**. It takes effect at launch or Maestro reconnect. To run the saved sequence on an already connected robot, open **Servos → Open Servo Control…** and choose **Run Startup**. Allow the clearance, centering and final pose to settle. The **Commanded P / L / U** values record the targets sent. Watch the head or compare fresh front views to check physical movement.
+
+![Arms and motion shows Run saved neck startup sequence after connecting checked, with its explanation below.](images/chatgpt-copilot/social-neck-startup.webp)
+
+*This example enables the saved three-phase startup for the next Maestro connection.*
+
+4. **Turn toward people.** Open **Servos → Torso Servo Controls…**. In the **Head** panel select **Head Tracking**. Cerebro remembers this choice when the panel is closed and across launches. Step to one side within the front camera's view. ROB uses visual observations and the active neck limits to center a person. A centered person may need no adjustment. If **Servo Control** says **Commanded neck pose unknown**, check the Maestro connection and the saved startup sequence before retrying. Clear **Head Tracking** to stop automatic visual centering.
+
+![The Head panel has a checked Head Tracking box beneath three servo sliders.](images/chatgpt-copilot/social-head-tracking.webp)
+
+*Select Head Tracking to let ROB center visible people. The slider positions in this storyboard fixture are illustrative.*
+
+In a December 11 workshop check, a single pan command shifted 57 stationary background features by a median of 52 pixels across the 640-pixel front image. This verified physical pan for that command.
 
 ### If ROB misses your follow-up
 
@@ -328,6 +360,8 @@ The installed voice update received fresh frames from the USB microphone with on
 In a separate two-turn test with a real signed-in Astra session and simulated robot tools, the first pickup request returned a moved can and no grasp. After the operator changed the instruction, Astra requested a new workspace search. The fixture returned one unverified candidate. Physical pickup, base motion and liquid transfer require separate hardware verification.
 
 ## Screenshot provenance
+
+Visitor greeting and neck tracking · December 11, 2026 development build. The four illustrations use Cerebro’s native Copilot and Arms panels and the Head group from its storyboard. The examples use isolated settings and simulated completion, with robot and model connections absent.
 
 Voice follow-up update · December 11, 2026. The missed-request illustration uses Cerebro’s native Copilot window with a simulated timeout.
 

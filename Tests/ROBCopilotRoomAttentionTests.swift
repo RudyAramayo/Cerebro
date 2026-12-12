@@ -43,5 +43,29 @@ import Foundation
         ROBCopilotRoomAttention.record(captured:first, people:1, headX:0.7, interestX:nil)
         precondition(ROBCopilotRoomAttention.sceneStatus()["available"] as? Bool == false)
         print("Passive scene freshness and invalidation, dynamic orientation, ambiguous-person hold, survey coverage, settle and range limits passed.")
+
+        let visit = ROBVisitorGreeting()
+        func arrival(_ t: Double, _ people: Int) -> Bool {
+            visit.hasArrival(in: sample(t, people), at: t + 0.35)
+        }
+        precondition(!arrival(1, 1) && !arrival(2, 1))
+        precondition(!visit.hasArrival(in: sample(2, 1), at: 2.9))
+        precondition(arrival(3, 1))
+        visit.didQueue(at: 3.35)
+        precondition(!arrival(4, 1) && !arrival(5, 0) && !arrival(6, 1))
+        precondition(!visit.hasArrival(in: sample(6, 0), at: 75))
+        precondition(!arrival(76, 0) && !arrival(77, 1) && !arrival(79, 1))
+        for t in 80...90 { precondition(!arrival(Double(t), 0)) }
+        precondition(!arrival(91, 2) && arrival(93, 2))
+        visit.didQueue(at: 93.35)
+        for t in 94...104 { precondition(!arrival(Double(t), 0)) }
+        for t in 105...152 { precondition(!arrival(Double(t), 1)) }
+        precondition(arrival(154, 1))
+        visit.dismissVisit()
+        precondition(!arrival(155, 1) && !arrival(157, 1))
+        precondition(visit.completedGreetings == 0)
+        visit.didFinishSpeaking()
+        precondition(visit.completedGreetings == 1)
+        print("Anonymous arrival stability, stale camera, departure, cooldown, Stop and speech receipt passed.")
     }
 }

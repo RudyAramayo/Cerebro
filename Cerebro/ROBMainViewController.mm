@@ -422,6 +422,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 @property (nonatomic, copy) NSDictionary *copilotLastAttentionOutcome;
 @property (nonatomic, strong) NSUUID *copilotMayStartAttentionAfterReply;
 @property (nonatomic, strong) ROBPersonTrackingObservation *copilotCameraPerson;
+@property (nonatomic, strong) ROBVisitorGreeting *visitorGreeting;
 @property (nonatomic) BOOL copilotPreviewRunning;
 @property (readwrite, retain) ROBInsta360DiagnosticsWindowController *insta360DiagnosticsWindowController;
 @property (readwrite, retain) ROBMessagesWorkspaceViewController *messagesWorkspaceViewController;
@@ -486,6 +487,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 @property (readwrite, assign) float currentPerson_upperNeckTilt;
 @property (readwrite, assign) NSTimeInterval lastPersonTrackingUpdateUptime;
 @property (readwrite, assign) NSTimeInterval lastPersonTrackingObservationUptime;
+@property (nonatomic) BOOL personHeadTrackingEnabled;
 @property (readwrite, assign) BOOL faceIdentityTrackingActive;
 @property (readwrite, assign) BOOL faceDetectionTrackingActive;
 @property (readwrite, assign) BOOL personTrackingFilterInitialized;
@@ -3358,7 +3360,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         return;
     }
     if (self.copilotCameraSession || [ROBLocalAgentBridge shared].cameraHoldActive) return;
-    if (!self.personTrackingUprightPostureActive || self.serialBox == nil) {
+    if (!self.personHeadTrackingEnabled || !self.personTrackingUprightPostureActive || self.serialBox == nil) {
         return;
     }
     if (!self.serialBox.lowerNeckTiltCommandKnown
@@ -3406,8 +3408,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     if (self.serialBox == nil
         || !ROBPersonTrackingAutomaticPostureChangesEnabledFromDefaults(
             NSUserDefaults.standardUserDefaults)
-        || self.torsoControlsViewController.headTracking_enabled.state
-            != NSControlStateValueOn) {
+        || !self.personHeadTrackingEnabled) {
         self.personTrackingLostSinceUptime = 0;
         return;
     }
@@ -3471,6 +3472,30 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         self.speechBox.isSpeaking || self.speechBox.assistantStatusInputSuppressed;
 }
 
+- (void)checkForVisitorGreetingAtUptime:(NSTimeInterval)now
+{
+    if (!ROBVisitorGreeting.enabled) {
+        self.visitorGreeting = nil;
+        return;
+    }
+    if (self.runtimeIsShuttingDown || ROBCameraPower.isStandby) return;
+    if (!self.visitorGreeting) self.visitorGreeting = [ROBVisitorGreeting new];
+    if (![self.visitorGreeting hasArrivalAt:now]) return;
+    if ([self copilotVoiceChannelOccupied] || self.speechBox.hasPendingLocalMicrophoneText ||
+        self.robAI.isMicrophoneConversationActive || self.copilotCameraSession ||
+        ROBCreditAutonomy.shared.active || [self localPowerHasActiveMotion]) return;
+
+    NSString *greeting = @"Hi there! Say Hey Rob if you'd like to chat.";
+    ROBVisitorGreeting *visit = self.visitorGreeting;
+    BOOL queued = [self.speechBox sayCopilotReadback:greeting completion:^(BOOL finished) {
+        if (!finished || self.visitorGreeting != visit) return;
+        [visit didFinishSpeaking];
+        [self appendConversationText:greeting fromUser:NO];
+        [self publishCopilotVoiceStatus:@"Greeted someone in view. Say Hey Rob to chat."];
+    }];
+    if (queued) [visit didQueueAt:now];
+}
+
 - (void)pollAutonomousCamera
 {
     ROBCreditAutonomy *budget = ROBCreditAutonomy.shared;
@@ -3505,6 +3530,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     NSDate *now = [NSDate date];
     NSTimeInterval nowUptime = NSProcessInfo.processInfo.systemUptime;
     [self pollAutonomousCamera];
+    [self checkForVisitorGreetingAtUptime:nowUptime];
     [self updatePersonTrackingUprightRestAtUptime:nowUptime];
     [self updatePersonTrackingAttentionAtUptime:nowUptime];
     NSArray<NSString *> *callIDs = [self.pendingRobotActionRequests.allKeys copy];
@@ -3861,6 +3887,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (void)didRecognizeLocalConversationEnd
 {
+    [self.visitorGreeting dismissVisit];
     if (ROBCreditAutonomy.shared.active) { [ROBCreditAutonomy.shared stop:@"Conversation closed. Autonomous observation stopped."]; [self.robAI cancelCopilot]; }
     [self closeCopilotVoiceConversationWithAcknowledgement:YES];
 }
@@ -4175,6 +4202,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 - (void)viewDidLoad
 {
     [super viewDidLoad];
+    self.personHeadTrackingEnabled = ROBPersonHeadTrackingAtLaunch(NSUserDefaults.standardUserDefaults);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(creditAllocationEnded:)
         name:@"ROBCreditAutonomyEnded" object:ROBCreditAutonomy.shared];
     [self configureConversationTranscript];
@@ -4652,6 +4680,9 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         @"appVersion": [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
         @"build": [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"",
         @"copilotMicrophoneReady": @(self.speechBox.isLocalCopilotVoiceReady),
+        @"visitorGreetingEnabled": @(ROBVisitorGreeting.enabled),
+        @"visitorGreetingsCompleted": @(self.visitorGreeting.completedGreetings),
+        @"visitorGreetingScene": ROBVisitorGreeting.enabled ? ROBCopilotRoomAttention.sceneStatus : @{},
         @"awaitingWakeFollowUp": @(self.awaitingWakeFollowUp),
         @"cameraPowerStandby": @(ROBCameraPower.isStandby),
         @"cameraPowerStatus": ROBCameraPower.statusText,
@@ -4660,6 +4691,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         @"copilotFilmingGroupConfigured": @(ROBCopilotFilmingNotice.configured),
         @"copilotVoiceReviewPending": @(self.copilotReviewToken != nil),
         @"cameraHoldAvailable": @(idle),
+        @"headTrackingEnabled": @(self.personHeadTrackingEnabled),
         @"cameraAdjustmentAvailable": @(idle && settled),
         @"followActive": @(self.followPersonCoordinator.active),
         @"autonomyActive": @(self.autonomyCoordinator.active),
@@ -4713,6 +4745,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 
 - (void)applyPrioritySoftwareStopWithReason:(NSString *)reason
 {
+    self.personHeadTrackingEnabled = NO;
+    [self.visitorGreeting dismissVisit];
     if (ROBCreditAutonomy.shared.active || ROBCreditAutonomy.shared.queuedForLaunch) { [ROBCreditAutonomy.shared stop:@"Robot Stop ended the credit session."]; [self.robAI cancelCopilot]; }
     [ROBCameraPower cancelPendingSleep];
     [[ROBTorsoControlCenter shared] cancelReviewedTurn];
@@ -5131,8 +5165,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 - (void)trackFaceBoundingBox:(CGRect)boundingBox
 {
     NSAssert(NSThread.isMainThread, @"Face tracking targets are main-thread owned");
-    if (self.torsoControlsViewController.headTracking_enabled.state
-        != NSControlStateValueOn) {
+    if (!self.personHeadTrackingEnabled) {
         self.lastPersonTrackingUpdateUptime = 0;
         return;
     }
@@ -5290,8 +5323,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 - (void)insta360HumanPoseDidUpdate:(NSNotification *)notification
 {
     NSAssert(NSThread.isMainThread, @"Insta360 pose selection is main-thread owned");
-    if (self.torsoControlsViewController.headTracking_enabled.state
-            != NSControlStateValueOn) {
+    if (!self.personHeadTrackingEnabled) {
         return;
     }
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -5340,8 +5372,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     if (![ROBDynamicDetectorRegistry shared].focusOnHandWaveWhenConversationIdle
         || self.conversationHasStartedThisSession
         || self.speechBox.isSpeaking
-        || self.torsoControlsViewController.headTracking_enabled.state
-            != NSControlStateValueOn) {
+        || !self.personHeadTrackingEnabled) {
         return;
     }
     ROBHandWaveObservation *wave =
@@ -5384,8 +5415,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 - (void)trainingSwordDidUpdate:(NSNotification *)notification
 {
     NSAssert(NSThread.isMainThread, @"Training-sword tracking is main-thread owned");
-    if (self.torsoControlsViewController.headTracking_enabled.state
-            != NSControlStateValueOn) {
+    if (!self.personHeadTrackingEnabled) {
         return;
     }
     ROBTrainingSwordObservation *sword =
@@ -5647,7 +5677,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 {
     //Is tracking enabled?
     
-        if (self.torsoControlsViewController.headTracking_enabled.state == NSControlStateValueOn) {
+        if (self.personHeadTrackingEnabled) {
             float center_x = headPosition.origin.x + headPosition.size.width/2.0;
             float center_y = headPosition.origin.y + headPosition.size.height/2.0;
             [self trackingPerson:userID x:center_x y:center_y z:1.0];
@@ -5658,8 +5688,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
 {
     void (^updateTrackingTargets)(void) = ^{
         if (self.copilotCameraSession || [ROBLocalAgentBridge shared].cameraHoldActive) return;
-        if (self.torsoControlsViewController.headTracking_enabled.state
-            != NSControlStateValueOn) {
+        if (!self.personHeadTrackingEnabled) {
             self.lastPersonTrackingUpdateUptime = 0;
             self.personTrackingFilterInitialized = NO;
             self.personTrackingUpperBaselineTarget = 0;
@@ -5674,10 +5703,11 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
             !ROBPersonTrackingAutomaticPostureChangesEnabledFromDefaults(
                 NSUserDefaults.standardUserDefaults
             );
-        if (!self.serialBox.personTrackingMayUpdateNeck
-            || self.torsoControlsViewController.headPan_enabled.state != NSControlStateValueOn
-            || self.torsoControlsViewController.headTilt_enabled.state != NSControlStateValueOn
-            || self.torsoControlsViewController.headUpperNeckTilt_enabled.state != NSControlStateValueOn) {
+        ROBTorsoControlsViewController *controls = self.torsoControlsViewController;
+        BOOL panelPermitsTracking = controls == nil || (controls.headPan_enabled.state == NSControlStateValueOn
+            && controls.headTilt_enabled.state == NSControlStateValueOn
+            && controls.headUpperNeckTilt_enabled.state == NSControlStateValueOn);
+        if (!self.serialBox.personTrackingMayUpdateNeck || !panelPermitsTracking) {
             // Do not build hidden slider corrections during startup, a manual
             // move, or another owner's sequence and replay them at handoff.
             self.lastPersonTrackingUpdateUptime = 0;
@@ -5758,29 +5788,13 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         if (self.lastPersonTrackingUpdateUptime > 0 && elapsed < 0.1) {
             return;
         }
-        int32_t currentPanTarget = (int32_t)lround(
-            self.torsoControlsViewController.headPan.doubleValue
-        );
-        if (self.serialBox.neckPanCommandKnown
-            && self.serialBox.commandedNeckPanTarget
-                != ROBNeckSafetyTargetOff) {
-            currentPanTarget = (int32_t)self.serialBox.commandedNeckPanTarget;
-        }
-        int32_t currentLowerTarget = (int32_t)lround(
-            self.torsoControlsViewController.headTilt.doubleValue
-        );
-        if (self.serialBox.lowerNeckTiltCommandKnown
-            && self.serialBox.commandedLowerNeckTiltTarget
-                != ROBNeckSafetyTargetOff) {
-            currentLowerTarget =
-                (int32_t)self.serialBox.commandedLowerNeckTiltTarget;
-        }
-        // The upper slider is the uncompensated camera demand. Reading the
-        // applied command here would feed optional lower-neck leveling back
-        // through the controller a second time.
-        int32_t currentUpperTarget = (int32_t)lround(
-            self.torsoControlsViewController.headUpperNeckTilt.doubleValue
-        );
+        // The serial gate requires three known, energized axes. Base each step
+        // on current commands even when quiet launch omitted the Torso panel.
+        int32_t currentPanTarget = (int32_t)self.serialBox.commandedNeckPanTarget;
+        int32_t currentLowerTarget = (int32_t)self.serialBox.commandedLowerNeckTiltTarget;
+        NSNumber *upperDemand = self.serialBox.upperNeckOperatorDemandTarget;
+        if (!upperDemand) return;
+        int32_t currentUpperTarget = upperDemand.intValue;
         // These are observation providers for the same main-camera subject,
         // not new acquisitions. Reinitializing on every detector handoff lets
         // the upper-camera baseline creep toward its hard limit and discards
@@ -5830,12 +5844,9 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         configuration.upperDownTargetsPerSecond =
             configuration.upperTargetsPerSecond
                 * kROBPersonTrackingDownwardSpeedRatio;
-        int32_t hardPanMinimum = (int32_t)lround(
-            self.torsoControlsViewController.headPan.minValue
-        );
-        int32_t hardPanMaximum = (int32_t)lround(
-            self.torsoControlsViewController.headPan.maxValue
-        );
+        ROBNeckSafetyConfig neckConfiguration = [self.serialBox neckSafetyConfiguration];
+        int32_t hardPanMinimum = neckConfiguration.panMinimumTarget;
+        int32_t hardPanMaximum = neckConfiguration.panMaximumTarget;
         ROBServoControlStore *servoControlStore =
             [ROBServoControlStore shared];
         ROBServoCameraPosition *uprightRight = [servoControlStore
@@ -5853,8 +5864,6 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         configuration.panMaximumTarget = namedPanEndpointsAvailable
             ? (int32_t)uprightLeft.panTarget
             : hardPanMaximum;
-        ROBNeckSafetyConfig neckConfiguration =
-            [self.serialBox neckSafetyConfiguration];
         int32_t envelopeTargetA = 0;
         int32_t envelopeTargetB = 0;
         if (ROBNeckSafetyPanDegreesToTarget(
@@ -5876,12 +5885,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
                 MAX(envelopeTargetA, envelopeTargetB)
             );
         }
-        int32_t hardUpperMinimum = (int32_t)lround(
-            self.torsoControlsViewController.headUpperNeckTilt.minValue
-        );
-        int32_t hardUpperMaximum = (int32_t)lround(
-            self.torsoControlsViewController.headUpperNeckTilt.maxValue
-        );
+        int32_t hardUpperMinimum = neckConfiguration.upperMinimumTarget;
+        int32_t hardUpperMaximum = neckConfiguration.upperMaximumTarget;
         self.personTrackingUpperBaselineTarget = MAX(
             hardUpperMinimum,
             MIN(hardUpperMaximum, self.personTrackingUpperBaselineTarget)
@@ -5896,12 +5901,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
             self.personTrackingUpperBaselineTarget
                 + kROBPersonTrackingMaximumUpperUpOffset
         );
-        configuration.lowerMinimumTarget = (int32_t)lround(
-            self.torsoControlsViewController.headTilt.minValue
-        );
-        configuration.lowerMaximumTarget = (int32_t)lround(
-            self.torsoControlsViewController.headTilt.maxValue
-        );
+        configuration.lowerMinimumTarget = neckConfiguration.lowerMinimumTarget;
+        configuration.lowerMaximumTarget = neckConfiguration.lowerMaximumTarget;
         ROBServoCameraPosition *requestedUprightEndpoint =
             self.filteredPersonTrackingX >= configuration.centerX
                 ? uprightRight
@@ -5921,18 +5922,12 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
             );
         BOOL uprightTransitionAuthorized =
             requestedEndpointHasFullClearance
-            && self.torsoControlsViewController.headPan_enabled.state
-                == NSControlStateValueOn
             && self.serialBox.lowerNeckTiltCommandKnown
             && self.serialBox.commandedLowerNeckTiltTarget
                 != ROBNeckSafetyTargetOff
             && self.serialBox.upperNeckTiltCommandKnown
             && self.serialBox.commandedUpperNeckTiltTarget
-                != ROBNeckSafetyTargetOff
-            && self.torsoControlsViewController.headTilt_enabled.state
-                == NSControlStateValueOn
-            && self.torsoControlsViewController.headUpperNeckTilt_enabled.state
-                == NSControlStateValueOn;
+                != ROBNeckSafetyTargetOff;
         BOOL lowerAlreadyAtUprightEndpoint = uprightTransitionAuthorized
             && currentLowerTarget == requestedUprightEndpoint.lowerTarget;
         BOOL currentLowerHasFullPanClearance =
@@ -7115,7 +7110,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
             [strongSelf.serialBox stopBaseMotionAndDropHeartbeat];
             if (strongSelf.autonomyCoordinator.active) { [strongSelf.autonomyCoordinator stopWithReason:@"Arm inspection"]; }
             if (strongSelf.followPersonCoordinator.active) { [strongSelf.followPersonCoordinator stopWithReason:@"Arm inspection"]; }
-            strongSelf.torsoControlsViewController.headTracking_enabled.state = NSControlStateValueOff;
+            strongSelf.personHeadTrackingEnabled = NO;
         }
         if ([ROBLeftArmTrial shared].preservesRegisteredHeadView) {
             return strongSelf.serialBox.neckCommandStateKnown &&
@@ -7155,7 +7150,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
             [owner.serialBox stopBaseMotionAndDropHeartbeat];
             if (owner.autonomyCoordinator.active) { [owner.autonomyCoordinator stopWithReason:@"Local workspace search"]; }
             if (owner.followPersonCoordinator.active) { [owner.followPersonCoordinator stopWithReason:@"Local workspace search"]; }
-            owner.torsoControlsViewController.headTracking_enabled.state = NSControlStateValueOff;
+            owner.personHeadTrackingEnabled = NO;
         }
         return [owner.serialBox prepareNeckForWorkspaceSearchWithPanDegrees:pan upperTarget:upper];
     };
@@ -7225,7 +7220,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
             [serial stopBaseMotionAndDropHeartbeat];
             if (owner.autonomyCoordinator.active) { [owner.autonomyCoordinator stopWithReason:@"Neck calibration"]; }
             if (owner.followPersonCoordinator.active) { [owner.followPersonCoordinator stopWithReason:@"Neck calibration"]; }
-            owner.torsoControlsViewController.headTracking_enabled.state = NSControlStateValueOff;
+            owner.personHeadTrackingEnabled = NO;
         }
         ROBNeckSafetyConfig config = [serial neckSafetyConfiguration];
         int32_t target = 0;
@@ -7265,7 +7260,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         [owner.serialBox stopBaseMotionAndDropHeartbeat];
         if (owner.autonomyCoordinator.active) { [owner.autonomyCoordinator stopWithReason:@"Fixed-head registration"]; }
         if (owner.followPersonCoordinator.active) { [owner.followPersonCoordinator stopWithReason:@"Fixed-head registration"]; }
-        owner.torsoControlsViewController.headTracking_enabled.state = NSControlStateValueOff;
+        owner.personHeadTrackingEnabled = NO;
         [owner.serialBox cancelPersonTrackingPostureSequence];
         return NSProcessInfo.processInfo.systemUptime >= owner.serialBox.neckCommandReadyAtUptime;
     };
@@ -7293,7 +7288,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         [strongSelf.serialBox stopBaseMotionAndDropHeartbeat];
         if (strongSelf.autonomyCoordinator.active) { [strongSelf.autonomyCoordinator stopWithReason:@"Show rehearsal"]; }
         if (strongSelf.followPersonCoordinator.active) { [strongSelf.followPersonCoordinator stopWithReason:@"Show rehearsal"]; }
-        strongSelf.torsoControlsViewController.headTracking_enabled.state = NSControlStateValueOff;
+        strongSelf.personHeadTrackingEnabled = NO;
         [strongSelf.serialBox cancelPersonTrackingPostureSequence];
         return YES;
     };
@@ -7409,6 +7404,26 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     }
 }
 
+- (void)setPersonHeadTrackingEnabled:(BOOL)enabled
+{
+    _personHeadTrackingEnabled = enabled;
+    self.torsoControlsViewController.headTracking_enabled.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    if (!enabled) {
+        self.personTrackingFilterInitialized = NO;
+        self.personTrackingUpperBaselineTarget = 0;
+        self.lastPersonTrackingUpdateUptime = 0;
+        self.personTrackingHasAcquiredSubject = NO;
+        self.personTrackingUprightPostureActive = NO;
+        [self.serialBox cancelPersonTrackingMovements];
+    }
+}
+
+- (void)changePersonHeadTracking:(NSButton *)sender
+{
+    self.personHeadTrackingEnabled = sender.state == NSControlStateValueOn;
+    [NSUserDefaults.standardUserDefaults setBool:self.personHeadTrackingEnabled forKey:ROBPersonHeadTrackingDefaultsKey];
+}
+
 - (void) showROB_Torso_Controls
 {
     if (self.torsoControlsWindowController == nil) {
@@ -7418,6 +7433,10 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         (void)self.torsoControlsViewController.view;
         [self.torsoControlsViewController setRobMainViewController:self];
         [self.torsoControlsViewController bindArm_controls];
+        NSButton *tracking = self.torsoControlsViewController.headTracking_enabled;
+        tracking.state = self.personHeadTrackingEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+        tracking.target = self;
+        tracking.action = @selector(changePersonHeadTracking:);
     }
     [self.torsoControlsWindowController showWindow:self];
     [self.torsoControlsWindowController.window makeKeyAndOrderFront:self];

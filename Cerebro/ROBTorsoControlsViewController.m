@@ -989,6 +989,8 @@ static BOOL ROBNeckReadFiniteNumber(NSTextField *field, double *valueOut)
     self.robMainViewController.serialBox.arm_L10_position_servo6 = self.arm_L10_position_servo6;
     self.robMainViewController.serialBox.arm_L10_position_servo7 = self.arm_L10_position_servo7;
 
+    // The panel can open after quiet startup has already established a pose.
+    [self synchronizeUneditedNeckSlidersForControl:nil];
     [self loadNeckSafetyConfigurationControls];
     [self refreshNeckCommandReadouts];
 }

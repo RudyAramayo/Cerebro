@@ -112,7 +112,7 @@ assert "trackFaceBoundingBox:" in main
 tracking = main.split("- (void)trackFaceBoundingBox:", 1)[1].split(
     "- (void)didCaptureCameraSampleBuffer:", 1
 )[0]
-assert "headTracking_enabled.state" in tracking
+assert "personHeadTrackingEnabled" in tracking
 person_tracking = main.split(
     "- (void) trackingPerson:(NSString *)userID x:", 1
 )[1].split("- (void) startHeartbeatNiTE_ResetTimer", 1)[0]

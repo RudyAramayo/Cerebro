@@ -184,6 +184,8 @@ typedef NS_ENUM(NSInteger, ROBNeckCommandDisposition) {
 /// calibration is unconfirmed; arbitrary calibrated gesture motion does not.
 - (ROBNeckCommandDisposition)requestPersonTrackingPostureSequence:
     (NSArray<NSString *> *)positionNames;
+/// Cancels pending upright-entry and posture steps while holding current commands.
+- (void)cancelPersonTrackingMovements;
 /// Drops queued automatic lean steps without sending any new motor target.
 - (void)cancelPersonTrackingPostureSequence;
 

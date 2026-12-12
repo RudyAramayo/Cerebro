@@ -145,6 +145,10 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         }
     }
 
+    @objc private func changeVisitorGreeting(_ sender: NSButton) {
+        UserDefaults.standard.set(sender.state == .on, forKey: ROBVisitorGreeting.preference)
+    }
+
     @objc private func returnedToApp() {
         // Settings may have granted access while the recognizer was stopped.
         if let previous = lastVoiceAuthorization, previous != .authorized, authorizationStatus() == .authorized {
@@ -254,7 +258,11 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         voiceLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         setUpVoice.target = self
         setUpVoice.action = #selector(setUpVoiceInput)
-        let voiceControls = NSStackView(views: [voiceLabel, setUpVoice])
+        let greet = NSButton(checkboxWithTitle: "Greet people on sight", target: self,
+                            action: #selector(changeVisitorGreeting(_:)))
+        greet.state = ROBVisitorGreeting.enabled ? .on : .off
+        greet.toolTip = "Speak a local greeting when people appear in the front camera. Say Hey Rob to start a conversation."
+        let voiceControls = NSStackView(views: [voiceLabel, setUpVoice, greet])
         voiceControls.spacing = 10
         voiceStatus.maximumNumberOfLines = 4
         voiceStatus.lineBreakMode = .byWordWrapping

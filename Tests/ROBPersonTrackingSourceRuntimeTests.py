@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / "Cerebro/ROBMainViewController.mm").read_text()
 header = (ROOT / "Cerebro/ROBMainViewController.h").read_text()
 methods = [objective_c_method(source, name) for name in (
+    "setPersonHeadTrackingEnabled:", "changePersonHeadTracking:",
     "didSeeNewPeople:", "trackFaceBoundingBox:", "didTrackHumanPoses:",
     "updatePersonTrackingHighPoseAtUptime:",
     "trackingPerson:(NSString *)userID x:",
@@ -27,7 +28,10 @@ production = "\n".join(methods)
 used = set(re.findall(r"self\.(\w+)", production))
 properties = {}
 for declaration in re.findall(r"@property\s*\([^;]+?\)\s*[^;]+;", header + "\n" + source):
-    name = re.search(r"(\w+)\s*;$", declaration).group(1)
+    match = re.search(r"(\w+)\s*;$", declaration)
+    if not match:
+        continue
+    name = match.group(1)
     if name in used:
         properties[name] = declaration
 constants = "\n".join(re.findall(
@@ -44,6 +48,7 @@ harness = r'''
 #import "ROBNeckSafetyPolicy.h"
 #include <assert.h>
 
+static NSUserDefaults *fixtureTrackingDefaults;
 static double fixtureNow = 100;
 static void fixtureDispatch(dispatch_queue_t queue, dispatch_block_t block) { block(); }
 #define VNFaceObservation FixtureFaceObservation
@@ -108,21 +113,33 @@ typedef NS_ENUM(NSInteger, ROBNeckCommandDisposition) {
     return pose;
 }
 @end
+@interface ROBLocalAgentBridge : NSObject
++ (instancetype)shared;
+@property BOOL cameraHoldActive;
+@end
+@implementation ROBLocalAgentBridge
++ (instancetype)shared { static ROBLocalAgentBridge *bridge; if (!bridge) bridge = [self new]; return bridge; }
+@end
+@class ROBCopilotCameraSession;
 @interface ROBSerialBox : NSObject
 @property BOOL personTrackingMayUpdateNeck, neckPanCommandKnown;
 @property BOOL lowerNeckTiltCommandKnown, upperNeckTiltCommandKnown;
 @property BOOL personTrackingUprightTransitionActive, personTrackingPostureSequenceActive;
 @property BOOL uprightRequestsAllowed;
+@property(readonly) NSNumber *upperNeckOperatorDemandTarget;
 @property NSInteger commandedNeckPanTarget, commandedLowerNeckTiltTarget, commandedUpperNeckTiltTarget;
 @property double personTrackingCorrectionReadyAtUptime;
 @property double currentNeckPanMinimumDegrees, currentNeckPanMaximumDegrees;
 @property(copy) NSString *neckCommandSafetyStatus;
 @property(strong) NSMutableArray *requests, *uprightRequests;
+- (void)cancelPersonTrackingMovements;
 - (ROBNeckSafetyConfig)neckSafetyConfiguration;
 - (ROBNeckCommandDisposition)requestPersonTrackingPanTarget:(NSInteger)pan desiredUpperTarget:(NSInteger)upper;
 - (ROBNeckCommandDisposition)requestPersonTrackingUprightPanTarget:(NSInteger)pan lowerTarget:(NSInteger)lower upperTarget:(NSInteger)upper;
 @end
 @implementation ROBSerialBox
+- (void)cancelPersonTrackingMovements { self.personTrackingUprightTransitionActive = NO; self.personTrackingPostureSequenceActive = NO; }
+- (NSNumber *)upperNeckOperatorDemandTarget { return self.upperNeckTiltCommandKnown ? @(self.commandedUpperNeckTiltTarget) : nil; }
 - (ROBNeckSafetyConfig)neckSafetyConfiguration { return ROBNeckSafetyDefaultConfig(); }
 - (ROBNeckCommandDisposition)requestPersonTrackingPanTarget:(NSInteger)pan desiredUpperTarget:(NSInteger)upper {
     [self.requests addObject:@[@(pan), @(upper)]];
@@ -155,6 +172,7 @@ typedef NS_ENUM(NSInteger, ROBNeckCommandDisposition) {
 
 static Tracking *controller(void) {
     Tracking *tracking = [Tracking new];
+    tracking.personHeadTrackingEnabled = YES;
     ROBSerialBox *serial = [ROBSerialBox new];
     serial.personTrackingMayUpdateNeck = YES;
     serial.neckPanCommandKnown = serial.lowerNeckTiltCommandKnown = serial.upperNeckTiltCommandKnown = YES;
@@ -214,6 +232,43 @@ static ROBPersonTrackingObservation *body(double y) {
     return pose;
 }
 int main(void) { @autoreleasepool {
+    NSString *suite = [@"ROBTrackingFixture." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *isolated = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    fixtureTrackingDefaults = isolated;
+    assert(ROBPersonHeadTrackingAtLaunch(isolated));
+    [isolated setBool:YES forKey:@"ROBLowOverheadDiagnostics"];
+    assert(!ROBPersonHeadTrackingAtLaunch(isolated));
+    [isolated setBool:YES forKey:ROBPersonHeadTrackingDefaultsKey];
+    assert(ROBPersonHeadTrackingAtLaunch(isolated));
+    [isolated setBool:NO forKey:ROBPersonHeadTrackingDefaultsKey];
+    [isolated setBool:NO forKey:@"ROBLowOverheadDiagnostics"];
+    assert(!ROBPersonHeadTrackingAtLaunch(isolated));
+
+    Tracking *quiet = controller();
+    FixtureControl *button = quiet.torsoControlsViewController.headTracking_enabled;
+    button.state = NSControlStateValueOff;
+    [quiet changePersonHeadTracking:(NSButton *)button];
+    assert(!quiet.personHeadTrackingEnabled && !ROBPersonHeadTrackingAtLaunch(isolated));
+    button.state = NSControlStateValueOn;
+    [quiet changePersonHeadTracking:(NSButton *)button];
+    assert(ROBPersonHeadTrackingAtLaunch(isolated));
+    quiet.torsoControlsViewController = nil;
+    [quiet trackingPerson:@"main-camera-pose" x:0.8 y:0.5 z:-1];
+    assert(quiet.serialBox.requests.count == 1);
+    quiet.serialBox.personTrackingUprightTransitionActive = YES;
+    quiet.personHeadTrackingEnabled = NO;
+    assert(!quiet.serialBox.personTrackingUprightTransitionActive);
+    assert(ROBPersonHeadTrackingAtLaunch(isolated)); // Session holds preserve the operator preference.
+    fixtureNow += 1;
+    [quiet trackingPerson:@"main-camera-pose" x:0.2 y:0.5 z:-1];
+    assert(quiet.serialBox.requests.count == 1);
+    quiet.personHeadTrackingEnabled = YES;
+    quiet.serialBox.personTrackingMayUpdateNeck = NO;
+    [quiet trackingPerson:@"main-camera-pose" x:0.2 y:0.5 z:-1];
+    assert(quiet.serialBox.requests.count == 1);
+    [isolated removePersistentDomainForName:suite];
+    fixtureNow = 100;
+
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults removeObjectForKey:ROBPersonTrackingAutomaticPostureChangesDefaultsKey];
     Tracking *tracking = controller();
@@ -401,7 +456,7 @@ int main(void) { @autoreleasepool {
         }
     }
     [defaults removeObjectForKey:ROBPersonTrackingAutomaticPostureChangesDefaultsKey];
-    puts("ROB tracking source runtime fixtures passed: face ownership, pose fallback, stable acquisition, manual handoff, wide-pan lower retention, partial-pan edge recovery/guards, exact-entry boundaries, scan-mode recovery");
+    puts("ROB tracking source runtime fixtures passed: operator preference persistence, quiet head tracking, Stop holding, face ownership, pose fallback, stable acquisition, manual handoff, wide-pan lower retention, partial-pan edge recovery/guards, exact-entry boundaries, scan-mode recovery");
 } }
 '''
 
@@ -409,7 +464,8 @@ for key, value in {
     "CONSTANTS": constants, "HELPERS": helpers,
     "PROPERTIES": "\n".join(properties.values()),
     "DECLARATIONS": "\n".join(m[:m.index("{")].strip() + ";" for m in methods),
-    "PRODUCTION": production.replace("NSProcessInfo.processInfo.systemUptime", "fixtureNow")
+    "PRODUCTION": production.replace("[NSUserDefaults.standardUserDefaults setBool:self.personHeadTrackingEnabled",
+        "[fixtureTrackingDefaults setBool:self.personHeadTrackingEnabled").replace("NSProcessInfo.processInfo.systemUptime", "fixtureNow")
         .replace("dispatch_async(dispatch_get_main_queue(),", "fixtureDispatch(dispatch_get_main_queue(),"),
 }.items():
     harness = harness.replace("/* " + key + " */", value)

@@ -16,6 +16,18 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+static NSString * const ROBPersonHeadTrackingDefaultsKey = @"ROB.PersonTracking.HeadTrackingEnabled";
+
+static inline BOOL ROBPersonHeadTrackingAtLaunch(NSUserDefaults *defaults)
+{
+    // Older installs followed people when the Torso panel loaded at launch.
+    // A quiet install must opt in before tracking with the window closed.
+    if ([defaults objectForKey:ROBPersonHeadTrackingDefaultsKey] == nil) {
+        return ![defaults boolForKey:@"ROBLowOverheadDiagnostics"];
+    }
+    return [defaults boolForKey:ROBPersonHeadTrackingDefaultsKey];
+}
+
 static NSString * const ROBPersonTrackingPanSpeedDefaultsKey =
     @"ROB.PersonTracking.PanTargetsPerSecond";
 static NSString * const ROBPersonTrackingVerticalSpeedDefaultsKey =

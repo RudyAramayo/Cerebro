@@ -253,7 +253,16 @@ __SPEECH_METHODS__
 @implementation ROBCameraPower
 + (void)cancelPendingSleep {}
 @end
+@interface VisitorGreeting:NSObject
+@property BOOL dismissed;
+- (void)dismissVisit;
+@end
+@implementation VisitorGreeting
+- (void)dismissVisit {self.dismissed=YES;}
+@end
 @interface Main:NSObject<ROBSpeechDelegate>
+@property VisitorGreeting *visitorGreeting;
+@property BOOL personHeadTrackingEnabled;
 @property NSUInteger powerRequests; @property NSString *lastPower;
 @property NSTimeInterval copilotVoiceAttentionUntil;
 @property NSUUID *copilotSpokenTurn,*copilotReviewToken,*copilotVoiceInteractionID,*copilotMayStartAttentionAfterReply;
@@ -321,6 +330,7 @@ int main(void){@autoreleasepool{
  CHECK(!ROBLocalSpeechContainsPriorityStop(@"desktop unstoppable waiting"),@"Substring false Stop");
  CHECK(!ROBLocalSpeechContainsPriorityStop(nil),@"Nil transcript interrupted");
  Main *owner=[Main new];owner.robAI=[AI new];owner.stageShowCoordinator=[Stage new];owner.stageShowCoordinator.isRunning=YES;
+ owner.visitorGreeting=[VisitorGreeting new];owner.personHeadTrackingEnabled=YES;
  owner.autonomyCoordinator=[Stage new];owner.autonomyCoordinator.active=YES;
  owner.followPersonCoordinator=[Stage new];owner.followPersonCoordinator.active=YES;owner.serialBox=[Serial new];
  ROBSpeechBox *box=[ROBSpeechBox new];box.delegate=owner;owner.speechBox=box;
@@ -373,6 +383,7 @@ int main(void){@autoreleasepool{
  [box processLocalRecognitionTranscript:@"Stop" isFinal:NO generation:10];
  CHECK(owner.robAI.copilotCancellations==1 && owner.robAI.cancellations==1 && [ROBArmRoutineCoordinator shared].cancellations==1,@"Partial Stop did not immediately cancel local routines");
  CHECK([ROBAmberGestureExecutor shared].globalHolds==1 && [ROBAmberGestureExecutor shared].cancellations==1,@"Partial Stop did not invoke native global hold/cancel dispatch");
+ CHECK(owner.visitorGreeting.dismissed && !owner.personHeadTrackingEnabled,@"Partial Stop did not suppress the visitor greeting and neck tracking");
  CHECK([ROBTorsoControlCenter shared].cancellations==1,@"Priority Stop missed the native reviewed torso runner");
  CHECK(owner.stageShowCoordinator.cancellations==1 && owner.serialBox.stops==1,@"Stage Stop skipped native global cancellation");
  CHECK(box.debounceSpeechInputTimer==nil && owner.approvals==0 && owner.ordinaryInputs==0,@"Stop entered approval/LLM/debounce route");

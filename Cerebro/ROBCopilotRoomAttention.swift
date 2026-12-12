@@ -42,7 +42,7 @@ final class ROBCopilotRoomAttention: NSObject {
         lock.unlock()
     }
 
-    private static func scene() -> Scene? {
+    fileprivate static func scene() -> Scene? {
         lock.lock()
         defer { lock.unlock() }
         return latest
@@ -123,5 +123,53 @@ final class ROBCopilotRoomAttention: NSObject {
         guard abs(result - current) >= 0.10 else { return nil }
         dwellUntil = now + (sample.people == 0 ? 0.85 : 0.45)
         return result
+    }
+}
+
+/// A visit starts with sustained front-camera body observations and ends only
+/// after the camera actually observes an empty area. Lost frames cannot rearm it.
+@objc(ROBVisitorGreeting)
+final class ROBVisitorGreeting: NSObject {
+    static let preference = "ROBGreetPeopleOnSight"
+    @objc static var enabled: Bool { UserDefaults.standard.bool(forKey: preference) }
+
+    private var lastCapture: TimeInterval?
+    private var occupied: Bool?
+    private var intervalStart: TimeInterval = 0
+    private var dismissed = false
+    private var nextGreeting: TimeInterval = 0
+    @objc private(set) var completedGreetings = 0
+
+    @objc func dismissVisit() {
+        dismissed = true
+        occupied = nil
+    }
+
+    @objc func didQueue(at now: TimeInterval) {
+        dismissed = true
+        nextGreeting = now + 60
+    }
+
+    @objc func didFinishSpeaking() { completedGreetings += 1 }
+
+    @objc func hasArrival(at now: TimeInterval) -> Bool {
+        hasArrival(in: ROBCopilotRoomAttention.scene(), at: now)
+    }
+
+    func hasArrival(in scene: ROBCopilotRoomAttention.Scene?, at now: TimeInterval) -> Bool {
+        guard let scene, (0...1.25).contains(now - scene.captured) else {
+            occupied = nil
+            return false
+        }
+        if let lastCapture, scene.captured <= lastCapture { return false }
+        let present = scene.people > 0
+        if occupied != present || scene.captured - (lastCapture ?? scene.captured) > 2.25 {
+            intervalStart = scene.captured
+        }
+        occupied = present
+        lastCapture = scene.captured
+        let duration = scene.captured - intervalStart
+        if !present && duration >= 10 { dismissed = false }
+        return present && duration >= 1.25 && !dismissed && now >= nextGreeting
     }
 }

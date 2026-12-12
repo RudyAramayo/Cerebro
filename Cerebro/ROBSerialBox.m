@@ -2621,6 +2621,14 @@ static NSDictionary<NSString *, id> *ROBMaestroSerialMatch(io_object_t service)
     return [self startSafeNeckStartup];
 }
 
+- (void)cancelPersonTrackingMovements
+{
+    self.personTrackingUprightTransitionActive = NO;
+    self.personTrackingUprightAdvanceScheduled = NO;
+    self.personTrackingUprightGeneration += 1;
+    [self cancelPersonTrackingPostureSequence];
+}
+
 - (void)cancelPersonTrackingPostureSequence
 {
     self.personTrackingPostureSequenceActive = NO;

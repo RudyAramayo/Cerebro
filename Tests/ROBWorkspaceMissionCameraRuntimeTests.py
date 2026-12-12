@@ -12,7 +12,6 @@ callback = source[start:end].replace("workspace.prepareView =", "BOOL (^prepare)
 
 fixture = r'''
 #import <Foundation/Foundation.h>
-enum { NSControlStateValueOff = 0 };
 @interface State : NSObject
 @property BOOL active, isRunning, isPreparingPreviewedCanObservation, isArmed, ownsWorkspaceSearchView;
 - (void)stopWithReason:(NSString *)reason;
@@ -28,10 +27,6 @@ SINGLETON(ROBNeckQRCalibration)
 SINGLETON(ROBAmberStackMaintenanceController)
 SINGLETON(ROBTorsoControlCenter)
 SINGLETON(ROBRecycleMissionCoordinator)
-@interface Checkbox : NSObject @property NSInteger state; @end
-@implementation Checkbox @end
-@interface Controls : NSObject @property Checkbox *headTracking_enabled; @end
-@implementation Controls @end
 @interface Serial : NSObject
 @property NSInteger calls, stops, upper;
 @property double pan;
@@ -48,7 +43,7 @@ SINGLETON(ROBRecycleMissionCoordinator)
 @property Serial *serialBox;
 @property State *stageShowCoordinator, *autonomyCoordinator, *followPersonCoordinator;
 @property NSArray *pendingRobotActionRequests;
-@property Controls *torsoControlsViewController;
+@property BOOL personHeadTrackingEnabled;
 @end
 @implementation ROBMainViewController @end
 #define CHECK(value, message) do { if (!(value)) { fprintf(stderr, "%s\n", message); return 1; } } while (0)
@@ -56,9 +51,7 @@ int main(void) { @autoreleasepool {
     ROBMainViewController *controller = [ROBMainViewController new];
     controller.serialBox = [Serial new]; controller.stageShowCoordinator = [State new];
     controller.autonomyCoordinator = [State new]; controller.followPersonCoordinator = [State new];
-    controller.pendingRobotActionRequests = @[]; controller.torsoControlsViewController = [Controls new];
-    controller.torsoControlsViewController.headTracking_enabled = [Checkbox new];
-    controller.torsoControlsViewController.headTracking_enabled.state = 1;
+    controller.pendingRobotActionRequests = @[]; controller.personHeadTrackingEnabled = YES;
     controller.autonomyCoordinator.active = YES; controller.followPersonCoordinator.active = YES;
     __weak ROBMainViewController *weakSelf = controller;
     __block BOOL armViewPreparationStarted = NO;
@@ -69,7 +62,7 @@ int main(void) { @autoreleasepool {
     CHECK(controller.serialBox.calls == 1 && controller.serialBox.pan == -30 && controller.serialBox.upper == 6306,
           "Survey camera demand was lost or changed");
     CHECK(controller.serialBox.stops == 1 && !controller.autonomyCoordinator.active && !controller.followPersonCoordinator.active
-          && controller.torsoControlsViewController.headTracking_enabled.state == 0, "Survey did not stop competing base/head owners");
+          && !controller.personHeadTrackingEnabled, "Survey did not stop competing base/head owners");
     CHECK(prepare(0, 6306) && controller.serialBox.stops == 1, "Next survey view repeated control takeover");
     NSInteger accepted = controller.serialBox.calls;
     [ROBRecycleMissionCoordinator shared].ownsWorkspaceSearchView = NO;

@@ -63,7 +63,9 @@ require(
 tracking = method_body(main, "- (void) trackingPerson:(NSString *)userID x:")
 require(
     "if ((keepLowerNeckUpright || highMainPoseRequestsUpright)" in tracking
-    and "currentLowerTarget != ROBNeckSafetyUprightLowerTarget" in tracking
+    and "ROBNeckSafetyLowerTargetIsInUprightLookaroundBand(" in tracking
+    and "currentLowerTarget == ROBNeckSafetyUprightLowerTarget" in tracking
+    and "&& !lowerAtUprightTrackingPose" in tracking
     and "requestPersonTrackingUprightPanTarget:highPosePanTarget" in tracking
     and "headPan.integerValue = result.panTarget" in tracking
     and "headUpperNeckTilt.integerValue =\n            result.upperTarget" in tracking,

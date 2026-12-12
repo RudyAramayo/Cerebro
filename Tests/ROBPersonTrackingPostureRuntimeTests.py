@@ -43,6 +43,20 @@ typedef NS_ENUM(NSInteger, ROBNeckCommandDisposition) {
     ROBNeckCommandDispositionHeldForSafety,
 };
 
+@interface ROBArmRoutineCoordinator : NSObject
++ (instancetype)shared;
+@property BOOL ownsPhysicalMotion;
+@end
+@implementation ROBArmRoutineCoordinator
++ (instancetype)shared { return nil; }
+@end
+@interface ROBLocalAgentBridge : NSObject
++ (instancetype)shared;
+@property BOOL cameraHoldActive;
+@end
+@implementation ROBLocalAgentBridge
++ (instancetype)shared { return nil; }
+@end
 @interface RecordingSerial : NSObject
 @property BOOL lowerNeckTiltCommandKnown;
 @property NSInteger commandedLowerNeckTiltTarget;
@@ -79,6 +93,8 @@ typedef NS_ENUM(NSInteger, ROBNeckCommandDisposition) {
 @end
 
 @interface Tracking : NSObject
+@property BOOL personHeadTrackingEnabled;
+@property(strong) id copilotCameraSession;
 @property(strong) RecordingSerial *serialBox;
 @property(strong) Torso *torsoControlsViewController;
 @property BOOL personTrackingUprightPostureActive;
@@ -111,6 +127,7 @@ int main(void) { @autoreleasepool {
     serial.commandedLowerNeckTiltTarget = ROBNeckSafetyUprightLowerTarget;
     Tracking *tracking = [Tracking new];
     tracking.serialBox = serial;
+    tracking.personHeadTrackingEnabled = YES;
     tracking.torsoControlsViewController = [Torso new];
     tracking.torsoControlsViewController.headTracking_enabled = [TrackingToggle new];
     tracking.torsoControlsViewController.headTracking_enabled.state = NSControlStateValueOn;

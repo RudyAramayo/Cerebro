@@ -1214,6 +1214,9 @@ public struct ROBFaceIdentityServiceSnapshot: Sendable {
     }
 
     private func postGreetingCueIfNeeded(for result: ROBFaceRecognitionResult, now: TimeInterval) {
+        // The opt-in on-sight greeting owns arrivals. Do not also open an AI
+        // turn for the same visitor if identity recognition is enabled.
+        guard !ROBVisitorGreeting.enabled else { return }
         let last = lastGreetingCueUptimeByProfile[result.profileID] ?? -.greatestFiniteMagnitude
         guard now - last >= Self.greetingCooldown else { return }
         lastGreetingCueUptimeByProfile[result.profileID] = now

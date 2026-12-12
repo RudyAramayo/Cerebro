@@ -404,7 +404,7 @@ it alive with a stale nonzero command.
 
 The Copilot can request a bounded left-arm can-recycling routine, right-arm pickup and hold, or a grasp for an object already between the jaws. Admission depends on the chosen operation and current sensing, registration, clearance, ownership and approval. Physical grasp and placement require observed evidence. [Supported Copilot actions](docs/chatgpt-copilot.md)
 
-For current operator conversation setup, see the [ChatGPT Copilot guide](docs/chatgpt-copilot.md). Local perception and authenticated controller video are independent of operator chat.
+For current operator conversation setup, see the [ChatGPT Copilot guide](docs/chatgpt-copilot.md). To greet arrivals locally and center the head on visible people, see [Greet people and turn toward them](docs/chatgpt-copilot.md#greet-people-and-turn-toward-them). Local perception and authenticated controller video are independent of operator chat.
 See [Gemini robotics, stage-show, and local action plan](docs/gemini-robotics-stage-action-plan.md)
 for the show workflow and phased gesture, robot-state, URDF, IK, RGB-D, and
 offline-model architecture.
