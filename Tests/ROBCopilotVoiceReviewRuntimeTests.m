@@ -9,6 +9,7 @@
 - (void)reviewCopilotAction:(NSString *)action cue:(NSString *)cue perform:(void (^)(void))perform
                       reply:(void (^)(NSDictionary *))reply;
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
+- (void)speechBox:(id)box didRecoverLocalConversationQuestion:(NSString *)text;
 - (void)checkForVisitorGreetingAtUptime:(NSTimeInterval)now;
 - (void)didQueueAt:(NSTimeInterval)now;
 - (BOOL)didFinishSpeakingAt:(NSTimeInterval)now microphoneGeneration:(NSUInteger)generation;
@@ -31,6 +32,8 @@
 @property BOOL isLocalCopilotVoiceReady;
 @property BOOL hasPendingLocalMicrophoneText;
 @property NSUInteger readbacks;
+@property NSUInteger taggedAnswers;
+@property (copy) NSString *recoveredQuestion;
 @property NSUInteger captureGeneration;
 @property NSUInteger busyReadbackAttempts;
 @property(copy) NSString *utterance;
@@ -38,6 +41,12 @@
 @property BOOL delayReadback;
 @end
 @implementation TestSpeech
+- (void)noteQueuedConversationAnswer { self.taggedAnswers++; }
+- (BOOL)consumeRecoveredLocalConversationQuestion:(NSString *)text {
+    if (![self.recoveredQuestion isEqual:text]) return NO;
+    self.recoveredQuestion = nil;
+    return YES;
+}
 - (BOOL)sayCopilotCue:(NSString *)cue completion:(void (^)(BOOL))completion {
     self.utterance = cue;
     self.completion = completion;
@@ -62,8 +71,14 @@
 @property(copy) void (^observation)(NSString *);
 @property NSUInteger count, cancellations;
 @property(copy) NSString *localVisitorPrompt;
+@property(copy) NSString *recoveredPrompt;
 @end
 @implementation TestAI
+- (void)replyToRecoveredQuestion:(NSString *)text completion:(void (^)(NSString *))reply {
+    self.recoveredPrompt = text;
+    self.reply = reply;
+}
+- (void)cancelLocalConversationReply { self.reply = nil; }
 - (void)replyToVisitorText:(NSString *)text completion:(void (^)(NSString *))reply {
     self.localVisitorPrompt = text;
     reply(@"An on-device fixture answer.");
@@ -103,6 +118,40 @@ static void runForUptime(double seconds) {
 }
 static NSString *voiceStatus(void) {
     return [NSClassFromString(@"Cerebro.ROBCopilotMotionReview") valueForKey:@"currentStatus"];
+}
+
+static void verifyRecoveredQuestion(id controller, TestSpeech *speech, TestAI *ai) {
+    method_setImplementation(class_getInstanceMethod([controller class], NSSelectorFromString(@"localPowerHasActiveMotion")),
+        imp_implementationWithBlock(^BOOL(id receiver) { return NO; }));
+    NSString *question = @"Rob what's the meaning of life";
+    TestSpeech *other = [TestSpeech new];
+    other.recoveredQuestion = question;
+    [controller speechBox:other didRecoverLocalConversationQuestion:question];
+    [controller speechBox:speech didRecoverLocalConversationQuestion:question];
+    check(!ai.recoveredPrompt && !ai.count, @"another source and an unissued recovery cannot answer");
+    speech.recoveredQuestion = question;
+    [controller speechBox:speech didRecoverLocalConversationQuestion:question];
+    NSUUID *token = [controller valueForKey:@"copilotVoiceInteractionID"];
+    check([ai.recoveredPrompt isEqual:@"what's the meaning of life"] && token &&
+          ![controller robAI:ai hasCurrentSpokenInteraction:token.UUIDString] && !ai.count &&
+          ![controller valueForKey:@"copilotReviewToken"] && ![controller valueForKey:@"copilotCameraSession"] &&
+          ![[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue],
+          @"complete recovered question uses only the isolated model without tool or follow-up authority");
+    ai.reply(@"A synthetic local answer.");
+    check([speech.utterance isEqual:@"A synthetic local answer."] && speech.taggedAnswers == 1 &&
+          ![controller valueForKey:@"copilotVoiceInteractionID"], @"one tagged answer closes the isolated turn");
+    ai.recoveredPrompt = nil;
+    [controller speechBox:speech didRecoverLocalConversationQuestion:question];
+    check(!ai.recoveredPrompt, @"replaying an endpoint token cannot generate again");
+    speech.recoveredQuestion = question;
+    [controller speechBox:speech didRecoverLocalConversationQuestion:question];
+    void (^stale)(NSString *) = ai.reply;
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
+    stale(@"Superseded reply");
+    check(speech.taggedAnswers == 1 && ![speech.utterance isEqual:@"Superseded reply"], @"late answer cannot speak after end");
+    [controller didRecognizeLocalMicrophoneText:question];
+    check(ai.count == 1 && [ai.command isEqual:question] && !ai.image && speech.taggedAnswers == 2,
+          @"ordinary final still uses the configured provider once with no unsolicited image");
 }
 static void verifyVisitorReply(id controller, TestSpeech *speech, TestAI *ai) {
     Class visit = NSClassFromString(@"ROBVisitorGreeting");
@@ -416,6 +465,11 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(faces != Nil, @"load legacy non-addressed transcript handler");
     method_setImplementation(class_getInstanceMethod(faces, NSSelectorFromString(@"noteConversationTranscript:")),
                              imp_implementationWithBlock(^BOOL(id receiver, NSString *text) { return NO; }));
+    if (argc == 3 && strcmp(argv[2], "--recovered-question") == 0) {
+        verifyRecoveredQuestion(controller, speech, ai);
+        puts("Source-bound local question, answer readback, cancellation and ordinary final route passed.");
+        fflush(stdout); _Exit(0);
+    }
     if (argc == 3 && strcmp(argv[2], "--wake-handoff") == 0) {
         verifyWakeHandoff(controller, speech, ai);
         puts("Native wake, missed follow-up, microphone failure and autonomous reply arbitration passed.");

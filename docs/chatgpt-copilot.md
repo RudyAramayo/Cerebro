@@ -333,7 +333,35 @@ In a December 11 workshop check, a single pan command shifted 57 stationary back
 
 To type instead, enter the request in **Command** and choose **Send to Astra** or press **Command-Return**. Codex may supply the user-wide instructions configured for that macOS account. Review those instructions for private material before using this connection.
 
+### Ask a question in one sentence
+
+1. Say **“Rob, why is the sky blue?”** in one sentence. In the main Cerebro window, look under **Main AI** for the words ROB accepted. For the current processing state, open **Window → ChatGPT Copilot** and look under **Voice commands**. A finalized general question normally goes to the signed-in Astra session.
+
+![Voice commands reads “Spoken command received. Astra is responding.”](images/chatgpt-copilot/spoken-question-accepted.webp)
+
+*Voice commands shows when a finalized general question has reached Astra. This native panel uses a simulated turn.*
+
+2. If Apple Speech heard a complete, clearly addressed informational question but fails to finalize it, **Voice commands** can show **Answering the recovered question on this Mac.** Let ROB finish. This recovery sends only the settled question to the local text model. Camera, paid model and action tools stay outside this turn. If only part of the question was recognized, Main AI can stay unchanged. Wait for a quiet moment and say the whole question again.
+
+![Voice commands reads “Answering the recovered question on this Mac.”](images/chatgpt-copilot/spoken-question-recovered.webp)
+
+*Cerebro can answer a settled informational question locally if Apple Speech fails to finalize it. This native panel shows the recovery status.*
+
+3. Read the answer under **ROB AI**. If the speaker is busy, ROB can wait up to 45 seconds to read the prepared answer. When **Voice commands** says **The speaker was busy. Check the conversation window for the reply.**, the answer is available in **Main AI**.
+
+![Main AI shows a complete question about the blue sky and a reply about how air scatters light.](images/chatgpt-copilot/spoken-question-answer.webp)
+
+*Read the accepted question under YOU and the answer under ROB AI. This is a synthetic exchange rendered in Main AI.*
+
+4. To diagnose silence, [check the microphone and recognition status](#check-a-silent-voice-request) before and after speaking. In `copilotVoiceInput`, `asr_recovered_question_count` counts questions admitted through local recovery. `asr_last_question_recovery_reason` describes the latest recovery. `answer_sequence` increments when a conversational answer enters the speaker queue. For the same sequence, `answer_state` changes from `queued` to `finished` or `cancelled`. These values reset when Cerebro restarts.
+
+![The status excerpt shows one recovered question, a final timeout, answer sequence 1 and answer state finished.](images/chatgpt-copilot/spoken-question-diagnostics.webp)
+
+*This status command used simulated values. Finished means macOS reported that synthesis completed. Someone in the room can confirm what they heard.*
+
 ### Check a silent voice request
+
+For a complete spoken question, [compare what ROB heard, answered and played](#ask-a-question-in-one-sentence).
 
 1. **Check the app first.** Open **Window → ChatGPT Copilot** and read **Voice commands**. When ROB is quiet, say **“Rob, what’s the weather?”** Check **Main AI** in the main window for the accepted request. If it is missing, check the microphone and recognition separately.
 
@@ -524,6 +552,8 @@ In a separate two-turn test with a real signed-in Astra session and simulated ro
 December 11, 2026 speech diagnostics. The two terminal excerpts show output from Cerebro’s status command with a simulated local bridge response. Both examples use invented microphone and recognition readings. The filming illustrations use the native Astra Copilot settings panel with simulated group verification. The Messages permissions panel and service cards were rendered from Cerebro’s native UI with isolated example states.
 
 Main AI transcript · December 11, 2026 development build. The message and reply screenshots show native AppKit controls with a synthetic question and checklist. The earlier-build capture uses the same checklist to show where the text was clipped.
+
+Complete spoken questions · December 11, 2026 development build. The Voice commands and Main AI images use native controls with synthetic text. The diagnostic excerpt comes from the status command with simulated values.
 
 Visitor questions after a pause · December 11, 2026 development build. The Voice commands and Main AI illustrations use native AppKit views, simulated presence and speaker states, and an offline weather example.
 

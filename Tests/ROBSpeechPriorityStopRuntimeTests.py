@@ -96,6 +96,7 @@ __MATCHER__
 - (void)finishAcknowledgement:(BOOL)finished;
 @end
 @implementation ROBSpeechBox
+- (void)finishSettledLocalInputForGeneration:(NSUInteger)generation { [self endLocalRecognitionInput]; }
 - (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^)(BOOL))done { return YES; }
 __SPEECH_METHODS__
 - (void)stopIt:(id)sender{self.speechCancellations+=1;self.isSpeaking=NO;}

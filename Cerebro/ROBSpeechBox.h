@@ -45,6 +45,8 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 - (void)didRecognizeLocalPriorityStop:(NSString *)transcript;
 /// Exactly one clean final transcript, captured by the on-device recognizer.
 - (void)didRecognizeLocalMicrophoneText:(NSString *)transcript;
+/// A settled question from an unsuccessful local endpoint may receive an on-device, text-only answer.
+- (void)speechBox:(ROBSpeechBox *)source didRecoverLocalConversationQuestion:(NSString *)question;
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)transcript;
 - (BOOL)shouldFinalizeLocalMicrophoneAuthorization:(NSString *)transcript;
 - (void)didCaptureAudioBuffer:(AVAudioPCMBuffer *)buffer;
@@ -86,10 +88,13 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 @property (nonatomic, readonly) BOOL deliveringLocalPowerWake;
 /// Available exactly once while delivering a clean final microphone power directive to its delegate.
 - (BOOL)consumeLocalPowerCommand:(NSString *)command;
+- (BOOL)consumeRecoveredLocalConversationQuestion:(NSString *)question;
 - (BOOL)sayAssistantStatus:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
 /// These local utterances preserve the microphone's priority Stop lane. Completion
 /// runs after the speaker tail and restoration of a fresh recognition request.
 - (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
+/// Tag the just-accepted spoken answer for text-free synthesis diagnostics.
+- (void)noteQueuedConversationAnswer;
 - (BOOL)sayConversationalCameraFilmingCue:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
 - (BOOL)sayCopilotCue:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
 - (void)sayPersonalityText:(NSString *)text provider:(NSString *)provider completion:(void (^ _Nullable)(BOOL finished))completion;

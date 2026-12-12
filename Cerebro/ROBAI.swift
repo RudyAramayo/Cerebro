@@ -369,22 +369,36 @@ private final class ROBAppleMusicToolTaskRegistry: @unchecked Sendable {
 
     @MainActor
     public func cancelCopilot() {
-        visitorReplyTask?.cancel()
-        visitorReplyTask = nil
+        cancelLocalConversationReply()
         ROBAstraCopilot.shared.cancel()
     }
 
     @MainActor private var visitorReplyTask: Task<Void, Never>?
 
+    @MainActor @objc public func cancelLocalConversationReply() {
+        visitorReplyTask?.cancel()
+        visitorReplyTask = nil
+    }
+
     @MainActor @objc(replyToVisitorText:completion:)
     public func replyToVisitorText(_ text: String, completion: @escaping (String) -> Void) {
+        replyToLocalText(text, includeCurrentInformation: true, completion: completion)
+    }
+
+    @MainActor @objc(replyToRecoveredQuestion:completion:)
+    public func replyToRecoveredQuestion(_ text: String, completion: @escaping (String) -> Void) {
+        replyToLocalText(text, includeCurrentInformation: false, completion: completion)
+    }
+
+    @MainActor private func replyToLocalText(_ text: String, includeCurrentInformation: Bool, completion: @escaping (String) -> Void) {
         visitorReplyTask?.cancel()
         visitorReplyTask = Task {
             let reply: String
             do {
-                reply = try await ROBIsolatedLocalTextProvider.respond(prompt: text, history: [])
+                reply = try await ROBIsolatedLocalTextProvider.respond(prompt: text, history: [], includeCurrentInformation: includeCurrentInformation)
             } catch {
-                reply = "My local conversation model is unavailable. I can still help with weather or news."
+                reply = includeCurrentInformation ? "My local conversation model is unavailable. I can still help with weather or news."
+                    : "I heard your question, but my local model couldn’t answer it. Please ask me again."
             }
             guard !Task.isCancelled else { return }
             visitorReplyTask = nil
@@ -3843,7 +3857,8 @@ enum ROBIsolatedLocalTextProvider {
     static func respond(
         prompt rawPrompt: String,
         history: [ROBIsolatedLocalTextTurn],
-        memoryContext rawMemoryContext: String? = nil
+        memoryContext rawMemoryContext: String? = nil,
+        includeCurrentInformation: Bool = true
     ) async throws -> String {
         guard let prompt = boundedText(rawPrompt, maximum: maximumPromptCharacters) else {
             throw ROBIsolatedLocalTextError.invalidPrompt
@@ -3854,9 +3869,8 @@ enum ROBIsolatedLocalTextProvider {
         }
         // Current-information intent is deliberately derived only from the
         // sender's new message. Archived text cannot trigger network lookups.
-        let currentInformation = await ROBMessagesCurrentInformationService.shared.context(
-            for: prompt
-        )
+        let currentInformation = includeCurrentInformation
+            ? await ROBMessagesCurrentInformationService.shared.context(for: prompt) : nil
         if currentInformation?.shouldReturnDirectly == true,
            let directReply = currentInformation.flatMap({
                sanitizedReply($0.fallbackReply)

@@ -22,6 +22,7 @@ methods = "\n".join(method(marker) for marker in [
     "- (void)sayIt:(NSString *)stringToSpeak completion:",
     "- (BOOL)sayAssistantStatus:(NSString *)text completion:",
     "- (BOOL)sayCopilotCue:(NSString *)text completion:",
+    "- (void)noteQueuedConversationAnswer\n{",
     "- (BOOL)sayCopilotReadback:(NSString *)text completion:",
     "- (void)finishAssistantStatusInputSuppression\n{",
     "- (void)finishCopilotSpeechWhenReady:(NSUInteger)generation",
@@ -118,6 +119,10 @@ enum {AVSpeechBoundaryImmediate=0};
 @property NSString *currentTextInput;
 @property NSTimer *debounceSpeechInputTimer;
 @property NSMutableArray *pendingSpeechUtterances;
+@property (weak) AVSpeechUtterance *lastConversationAnswer;
+@property NSUInteger answerSequence;
+@property NSTimeInterval answerQueuedUptime, answerEndedUptime;
+@property (copy) NSString *answerState;
 @property NSMapTable *utteranceCompletions;
 @property AVSpeechSynthesizer *avSpeechSynthesizer;
 - (BOOL)sayAssistantStatus:(NSString *)text completion:(void(^)(BOOL))completion;
@@ -132,6 +137,7 @@ enum {AVSpeechBoundaryImmediate=0};
 - (void)finishSpeechEventForSynthesizer:(AVSpeechSynthesizer *)s utterance:(AVSpeechUtterance *)u finished:(BOOL)finished;
 @end
 @implementation Box
+- (void)finishSettledLocalInputForGeneration:(NSUInteger)generation { [self endLocalRecognitionInput]; }
 - (instancetype)init {if((self=[super init])) {self.delegate=[Sink new];self.speechRequest=[Sink new];self.task=[Sink new];
  self.pendingSpeechUtterances=[NSMutableArray array];self.utteranceCompletions=[NSMapTable strongToStrongObjectsMapTable];
  self.avSpeechSynthesizer=[AVSpeechSynthesizer new];self.microphoneTapInstalled=YES;}return self;}
@@ -145,6 +151,19 @@ static NSUInteger checks=0;
 static void pump(double seconds) {NSDate *end=[NSDate dateWithTimeIntervalSinceNow:seconds];
  while(end.timeIntervalSinceNow>0) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];}
 int main(){@autoreleasepool{
+ Box *receipt=[Box new];
+ CHECK([receipt sayCopilotReadback:@"An isolated answer." completion:nil]);
+ [receipt noteQueuedConversationAnswer]; [receipt noteQueuedConversationAnswer];
+ CHECK(receipt.answerSequence==1 && [receipt.answerState isEqual:@"queued"] && receipt.answerQueuedUptime>0);
+ AVSpeechUtterance *tracked=receipt.pendingSpeechUtterances.lastObject;
+ [receipt finishSpeechEventForSynthesizer:receipt.avSpeechSynthesizer utterance:[AVSpeechUtterance new] finished:YES];
+ CHECK(receipt.answerEndedUptime==0);
+ [receipt finishSpeechEventForSynthesizer:receipt.avSpeechSynthesizer utterance:tracked finished:YES];
+ CHECK([receipt.answerState isEqual:@"finished"] && receipt.answerEndedUptime>=receipt.answerQueuedUptime);
+ AVSpeechUtterance *cancelledAnswer=[AVSpeechUtterance new];
+ [receipt enqueueSpeechUtterance:cancelledAnswer]; [receipt noteQueuedConversationAnswer];
+ [receipt finishSpeechEventForSynthesizer:receipt.avSpeechSynthesizer utterance:cancelledAnswer finished:NO];
+ CHECK(receipt.answerSequence==2 && [receipt.answerState isEqual:@"cancelled"] && receipt.answerEndedUptime>0);
  Box *overlap=[Box new]; [overlap sayIt:@"Hold requested." completion:nil];
  pump(.05); CHECK(overlap.isSpeaking && overlap.pendingSpeechUtterances.count==1);
  CHECK(![overlap sayCopilotReadback:@"Cameras are off. Mac sleep deferred." completion:nil]);

@@ -20,8 +20,11 @@
 @property(copy) NSString *pendingLocalPowerCommand, *said;
 @property(copy) void (^finished)(BOOL);
 @property BOOL delay, deliveringLocalPowerWake;
+@property NSUInteger captureGeneration;
+@property BOOL hasPendingLocalMicrophoneText;
 @end
 @implementation PowerSpeech
+- (void)noteQueuedConversationAnswer {}
 - (BOOL)isLocalCopilotVoiceReady { return YES; }
 - (BOOL)isSpeaking { return NO; }
 - (BOOL)sayCopilotReadback:(NSString *)message completion:(void (^)(BOOL))done {
