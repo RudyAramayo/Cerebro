@@ -433,6 +433,7 @@ static NSTextField *ROBConversationWrappingLabel(void)
 @property (nonatomic, strong) NSUUID *visitorReplyInteraction;
 @property (nonatomic, strong) NSUUID *spokenAnswerInteraction;
 @property (nonatomic, strong) NSUUID *recoveredQuestionInteraction;
+@property (nonatomic, strong) ROBVisitorGreeting *recoveredQuestionVisit;
 @property (nonatomic, assign) NSUInteger visitorReplyMicrophoneGeneration;
 @property (nonatomic) BOOL copilotPreviewRunning;
 @property (readwrite, retain) ROBInsta360DiagnosticsWindowController *insta360DiagnosticsWindowController;
@@ -3772,6 +3773,10 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
                   completion:(void (^)(BOOL finished, BOOL timedOut))completion
 {
     if (![self hasCurrentSpeechInteraction:interaction microphoneGeneration:generation]) return;
+    if (self.recoveredQuestionVisit && ![self canReadRecoveredVisitorAnswerForGeneration:generation]) {
+        [self finishCopilotVoiceConversationWithAcknowledgement:NO preserveVisitorQuestions:YES];
+        return;
+    }
     if (NSProcessInfo.processInfo.systemUptime >= deadline) { completion(NO, YES); return; }
 
     // Keep this already-generated line until the speaker and the user's input are both clear.
@@ -3831,6 +3836,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     if (![interaction isEqual:_copilotVoiceInteractionID]) {
         if (self.recoveredQuestionInteraction) [self.robAI cancelLocalConversationReply];
         self.recoveredQuestionInteraction = nil;
+        self.recoveredQuestionVisit = nil;
         self.spokenAnswerInteraction = nil;
         self.visitorReplyInteraction = nil;
     }
@@ -4015,21 +4021,71 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     [self closeCopilotVoiceConversationWithAcknowledgement:YES];
 }
 
+- (BOOL)canStartRecoveredQuestionFromSpeechBox:(ROBSpeechBox *)source
+{
+    return NSThread.isMainThread && source && source == self.speechBox && !self.runtimeIsShuttingDown &&
+        !self.copilotSpokenTurn && !self.copilotReviewToken && !self.copilotCameraSession &&
+        !self.robAI.isMicrophoneConversationActive && !source.isSpeaking && !source.assistantStatusInputSuppressed &&
+        !ROBCreditAutonomy.shared.active && ![self localPowerHasActiveMotion];
+}
+
+- (BOOL)canRecoverLocalVisitorQuestionFromSpeechBox:(ROBSpeechBox *)source
+{
+    if (!NSThread.isMainThread || !source || source != self.speechBox || !ROBVisitorGreeting.enabled ||
+        ROBCameraPower.isStandby || !self.visitorGreeting.hasGreetedVisit) return NO;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.copilotVoiceInteractionID &&
+        (![self.visitorReplyInteraction isEqual:self.copilotVoiceInteractionID] || self.copilotVoiceAttentionUntil <= now))
+        return NO;
+    return [self.visitorGreeting canResumeQuestionsAt:now microphoneGeneration:source.captureGeneration] &&
+        [self canStartRecoveredQuestionFromSpeechBox:source];
+}
+
+- (BOOL)speechBoxRequestsLocalRepeat:(ROBSpeechBox *)source
+{
+    if (![self canStartRecoveredQuestionFromSpeechBox:source] || self.copilotVoiceInteractionID ||
+        self.localSleepAnnouncement) return NO;
+    NSString *prompt = @"I heard my name. Please repeat my name and the whole question.";
+    if (![source sayCopilotReadback:prompt completion:nil]) return NO;
+    [self publishCopilotVoiceStatus:prompt];
+    return YES;
+}
+
 - (void)speechBox:(ROBSpeechBox *)source didRecoverLocalConversationQuestion:(NSString *)text
 {
-    if (!NSThread.isMainThread || !source || source != self.speechBox ||
-        ![source consumeRecoveredLocalConversationQuestion:text] || self.runtimeIsShuttingDown ||
-        self.copilotSpokenTurn || self.copilotReviewToken || self.copilotCameraSession ||
-        self.robAI.isMicrophoneConversationActive || source.isSpeaking || source.assistantStatusInputSuppressed ||
-        ROBCreditAutonomy.shared.active || [self localPowerHasActiveMotion]) return;
-
+    if (!NSThread.isMainThread || source != self.speechBox || ![source consumeRecoveredLocalConversationQuestion:text] ||
+        ![self canStartRecoveredQuestionFromSpeechBox:source]) return;
     NSUInteger prefix = ROBLocalWakePrefixLength(text);
     if (prefix == NSNotFound || prefix >= text.length) return;
-    NSString *question = [text substringFromIndex:prefix];
-    NSUInteger microphone = source.captureGeneration;
+    [self answerRecoveredQuestion:[text substringFromIndex:prefix] transcript:text visit:nil];
+}
+
+- (void)speechBox:(ROBSpeechBox *)source didRecoverLocalVisitorQuestion:(NSString *)text
+{
+    if (!NSThread.isMainThread || source != self.speechBox || ![source consumeRecoveredLocalVisitorQuestion:text] ||
+        ![self canRecoverLocalVisitorQuestionFromSpeechBox:source] || ROBLocalWakePrefixLength(text) != NSNotFound)
+        return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    ROBVisitorGreeting *visit = self.visitorGreeting;
+    if (![visit canResumeQuestion:text at:now microphoneGeneration:source.captureGeneration]) return;
+    [visit cancelImmediateReply];
+    [visit didAcceptConversationAt:now microphoneGeneration:source.captureGeneration];
+    [self answerRecoveredQuestion:text transcript:text visit:visit];
+}
+
+- (BOOL)canReadRecoveredVisitorAnswerForGeneration:(NSUInteger)generation
+{
+    return self.recoveredQuestionVisit == self.visitorGreeting && ROBVisitorGreeting.enabled && !ROBCameraPower.isStandby &&
+        [self.recoveredQuestionVisit canResumeQuestionsAt:NSProcessInfo.processInfo.systemUptime microphoneGeneration:generation];
+}
+
+- (void)answerRecoveredQuestion:(NSString *)question transcript:(NSString *)text visit:(ROBVisitorGreeting *)visit
+{
+    NSUInteger microphone = self.speechBox.captureGeneration;
     NSUUID *interaction = NSUUID.UUID;
     self.copilotVoiceInteractionID = interaction;
     self.recoveredQuestionInteraction = interaction;
+    self.recoveredQuestionVisit = visit;
     self.spokenAnswerInteraction = interaction;
     self.copilotVoiceAttentionUntil = 0;
     self.copilotMayStartAttentionAfterReply = nil;
@@ -4039,6 +4095,10 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     [self publishCopilotVoiceStatus:@"Answering the recovered question on this Mac."];
     [self.robAI replyToRecoveredQuestion:question completion:^(NSString *result) {
         if (![self hasCurrentSpeechInteraction:interaction microphoneGeneration:microphone]) return;
+        if (visit && ![self canReadRecoveredVisitorAnswerForGeneration:microphone]) {
+            [self finishCopilotVoiceConversationWithAcknowledgement:NO preserveVisitorQuestions:YES];
+            return;
+        }
         [self appendConversationText:result fromUser:NO];
         [self publishCopilotVoiceStatus:result];
         // This isolated turn has neither a tool-capable interaction nor an open follow-up window.

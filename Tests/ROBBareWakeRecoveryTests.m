@@ -10,6 +10,12 @@
 - (BOOL)recoverSettledLocalQuestionForGeneration:(NSUInteger)generation reason:(NSString *)reason;
 - (BOOL)recoverTerminalLocalQuestion:(NSString *)terminalText generation:(NSUInteger)generation reason:(NSString *)reason;
 - (BOOL)consumeRecoveredLocalConversationQuestion:(NSString *)text;
+- (BOOL)consumeRecoveredLocalVisitorQuestion:(NSString *)text;
+- (void)speechRecognitionTask:(id)task didProcessAudioDuration:(NSTimeInterval)duration;
+- (void)speechRecognitionTask:(id)task didHypothesizeTranscription:(id)word;
+- (void)speechRecognitionTaskFinishedReadingAudio:(id)task;
+- (void)speechRecognitionTask:(id)task didFinishRecognition:(id)result;
+- (void)speechRecognitionTask:(id)task didFinishSuccessfully:(BOOL)success;
 @end
 
 // Match the read-only Speech framework properties used by the recognizer callback.
@@ -56,8 +62,28 @@
 }
 @end
 
+@interface VisitorListener : Listener
+@property BOOL visitorWindow, allowRepeat;
+@property NSUInteger visitorReplies, repeats;
+@end
+@implementation VisitorListener
+- (BOOL)canRecoverLocalVisitorQuestionFromSpeechBox:(id)source { return self.visitorWindow; }
+- (void)speechBox:(NSObject *)box didRecoverLocalVisitorQuestion:(NSString *)text {
+    if ([box consumeRecoveredLocalConversationQuestion:text] || [box consumeRecoveredLocalVisitorQuestion:@"other question"] ||
+        ![box consumeRecoveredLocalVisitorQuestion:text] || [box consumeRecoveredLocalVisitorQuestion:text]) abort();
+    self.received = text;
+    self.visitorReplies++;
+}
+- (BOOL)speechBoxRequestsLocalRepeat:(id)source {
+    if (!self.allowRepeat) return NO;
+    self.repeats++;
+    return YES;
+}
+@end
+
 @interface Endpoint : NSObject
 @property NSUInteger ends, finishes;
+@property (strong) NSError *error;
 @end
 @implementation Endpoint
 - (void)endAudio { self.ends++; }
@@ -183,6 +209,81 @@ int main(int argc, char **argv) { @autoreleasepool {
         check([voice recoverTerminalLocalQuestion:nil generation:generation reason:@"no_speech"] && [sink.received isEqual:variant],
               @"natural terminal no-speech error recovers exact stable wording");
     }
-    puts("Bare wake and named question endpoint recovery passed against installed SpeechBox.");
+    VisitorListener *visitor = [VisitorListener new];
+    [voice setValue:visitor forKey:@"delegate"];
+    NSUInteger generation = 301;
+    void (^reset)(NSString *, NSUInteger) = ^(NSString *text, NSUInteger token) {
+        [voice setValue:@(token) forKey:@"recognitionGeneration"];
+        [voice setValue:endpoint forKey:@"task"]; [voice setValue:endpoint forKey:@"speechRequest"];
+        [voice setValue:endpoint forKey:@"lastFedLocalRequest"]; [voice setValue:nil forKey:@"endedLocalRequest"];
+        [voice setValue:nil forKey:@"settledLocalQuestion"]; [voice setValue:nil forKey:@"settledLocalKind"];
+        [voice setValue:text forKey:@"currentTextInput"];
+        [voice setValue:@(NSProcessInfo.processInfo.systemUptime) forKey:@"lastCaptureBufferUptime"];
+    };
+    NSString *followUp = @"what is the meaning of life";
+    reset(followUp, generation);
+    [voice finishSettledLocalInputForGeneration:generation];
+    visitor.visitorWindow = YES;
+    check(![voice recoverSettledLocalQuestionForGeneration:generation reason:@"no_speech"], @"A newly opened visit did not capture old speech");
+    reset(followUp, ++generation);
+    [voice finishSettledLocalInputForGeneration:generation];
+    visitor.visitorWindow = NO;
+    check(![voice recoverSettledLocalQuestionForGeneration:generation reason:@"no_speech"], @"Visitor left during finalization");
+    visitor.visitorWindow = YES;
+    reset(followUp, ++generation);
+    [voice finishSettledLocalInputForGeneration:generation];
+    check([voice recoverSettledLocalQuestionForGeneration:generation reason:@"empty_final"] &&
+          visitor.visitorReplies == 1 && !visitor.recoveredQuestions && !visitor.count && [visitor.received isEqual:followUp],
+          @"Same live visitor gets exact unaddressed question through isolated one-shot");
+    reset(@"Rob whats the meaning of", ++generation);
+    [voice finishSettledLocalInputForGeneration:generation];
+    visitor.allowRepeat = YES;
+    check([voice recoverSettledLocalQuestionForGeneration:generation reason:@"no_speech"] && visitor.repeats == 1 &&
+          !visitor.count && ![[voice valueForKey:@"deliveringLocalPowerWake"] boolValue], @"Incomplete named wording may ask only for a repeat");
+    reset(@"Rob whats the", ++generation);
+    [voice finishSettledLocalInputForGeneration:generation];
+    check(![voice recoverSettledLocalQuestionForGeneration:generation reason:@"no_speech"] && visitor.repeats == 1, @"Repeat cue cooldown");
+    for (NSString *prohibited in @[@"Rob move the arm", @"Rob when can you move an arm", @"Rob go to sleep", @"what is the meaning of"]) {
+        reset(prohibited, ++generation); [voice finishSettledLocalInputForGeneration:generation];
+        check(![voice recoverSettledLocalQuestionForGeneration:generation reason:@"no_speech"], @"Excluded/incomplete room speech never prompts");
+    }
+    reset(@"Rob whats the", ++generation);
+    [voice finishSettledLocalInputForGeneration:generation];
+    NSUInteger ends = endpoint.ends;
+    Word *revision = recognition(@[question], NO).bestTranscription;
+    [voice speechRecognitionTask:endpoint didHypothesizeTranscription:revision];
+    check(![voice recoverTerminalLocalQuestion:nil generation:generation reason:@"empty_final"], @"New revision cannot be answered immediately");
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.4]];
+    [voice setValue:@(NSProcessInfo.processInfo.systemUptime) forKey:@"lastCaptureBufferUptime"];
+    check(endpoint.ends == ends && [voice recoverTerminalLocalQuestion:nil generation:generation reason:@"empty_final"] &&
+          visitor.recoveredQuestions == 1 && visitor.repeats == 1 && [visitor.received isEqual:question],
+          @"A later complete correction after endAudio can settle without closing the request twice");
+    reset(@"Rob whats the", ++generation);
+    [voice finishSettledLocalInputForGeneration:generation];
+    [voice setValue:@(NSProcessInfo.processInfo.systemUptime-1.95) forKey:@"localInputEndedUptime"];
+    [voice speechRecognitionTask:endpoint didHypothesizeTranscription:revision];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.4]];
+    check(visitor.recoveredQuestions == 2 && [visitor.received isEqual:question],
+          @"Settled revision uses the original audio-final grace and beats the stuck-request watchdog");
+    reset(@"", ++generation);
+    [voice setValue:@0 forKey:@"localDecodedSeconds"];
+    Endpoint *retired = [Endpoint new];
+    [voice speechRecognitionTask:retired didProcessAudioDuration:100];
+    [voice speechRecognitionTask:endpoint didProcessAudioDuration:.625];
+    [voice speechRecognitionTask:endpoint didProcessAudioDuration:.4];
+    check(fabs([[voice valueForKey:@"localDecodedSeconds"] doubleValue]-.625)<.0001, @"Decoder receipt belongs to this task and never moves backward");
+    [voice speechRecognitionTaskFinishedReadingAudio:retired];
+    check(![voice valueForKey:@"endedLocalRequest"], @"Old Apple endpoint never closes next task");
+    [voice speechRecognitionTaskFinishedReadingAudio:endpoint];
+    check([voice valueForKey:@"endedLocalRequest"] == endpoint, @"Apple endpoint stops newer PCM reaching finished reader");
+    NSUInteger priorRestarts = restarts;
+    [voice speechRecognitionTask:retired didFinishRecognition:recognition(@[@"Rob stale words"], YES)];
+    check(!visitor.count, @"An old delegate cannot deliver a final");
+    [voice speechRecognitionTask:endpoint didFinishRecognition:recognition(@[question], YES)];
+    check(visitor.count == 1 && [visitor.received isEqual:question] && restarts == priorRestarts, @"Real final enters ordinary lane before retiring task");
+    [voice speechRecognitionTask:endpoint didFinishSuccessfully:YES];
+    [voice speechRecognitionTask:endpoint didFinishSuccessfully:YES];
+    check(visitor.count == 1 && restarts == priorRestarts+1, @"Finish rolls exactly once without losing the final");
+    puts("PASS native SpeechBox endpoint: current-task audio decoding, authoritative final, stable named and visitor recovery, corrected endpoint, repeat cue, cancellation and duplicate gates.");
     return 0;
 } }

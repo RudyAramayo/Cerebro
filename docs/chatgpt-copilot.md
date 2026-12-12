@@ -341,21 +341,29 @@ To type instead, enter the request in **Command** and choose **Send to Astra** o
 
 *Voice commands shows when a finalized general question has reached Astra. This native panel uses a simulated turn.*
 
-2. If Apple Speech heard a complete, clearly addressed informational question but fails to finalize it, **Voice commands** can show **Answering the recovered question on this Mac.** Let ROB finish. This recovery sends only the settled question to the local text model. Camera, paid model and action tools stay outside this turn. If only part of the question was recognized, Main AI can stay unchanged. Wait for a quiet moment and say the whole question again.
+2. If Apple Speech hears a complete question but fails to finalize it, **Voice commands** can show **Answering the recovered question on this Mac.** ROB sends the settled words to the local text model. After ROB says **“Hello!”**, stay in view and try **“Why is the sky blue?”** With **Greet people on sight** enabled, ROB can recover this question without his name during the same visit, for up to five minutes after his greeting or the last accepted question. This recovery requires a recent person detection and uses no camera upload, paid model or robot action.
 
 ![Voice commands reads “Answering the recovered question on this Mac.”](images/chatgpt-copilot/spoken-question-recovered.webp)
 
 *Cerebro can answer a settled informational question locally if Apple Speech fails to finalize it. This native panel shows the recovery status.*
 
-3. Read the answer under **ROB AI**. If the speaker is busy, ROB can wait up to 45 seconds to read the prepared answer. When **Voice commands** says **The speaker was busy. Check the conversation window for the reply.**, the answer is available in **Main AI**.
+3. If ROB hears his name and only part of a question, he can say **“I heard my name. Please repeat my name and the whole question.”** Say **“Rob, why is the sky blue?”** again. An incomplete reply without his name can leave **Main AI** unchanged.
+
+![Voice commands shows the request to repeat ROB’s name and the whole question.](images/chatgpt-copilot/spoken-question-clarify.webp)
+
+*Repeat the complete sentence after this cue. The native Voice commands panel shows a simulated, incomplete named request.*
+
+4. Read the answer under **ROB AI**. If the speaker is busy, ROB can wait up to 45 seconds to read the prepared answer. When **Voice commands** says **The speaker was busy. Check the conversation window for the reply.**, the answer is available in **Main AI**.
 
 ![Main AI shows a complete question about the blue sky and a reply about how air scatters light.](images/chatgpt-copilot/spoken-question-answer.webp)
 
 *Read the accepted question under YOU and the answer under ROB AI. This is a synthetic exchange rendered in Main AI.*
 
-4. To diagnose silence, [check the microphone and recognition status](#check-a-silent-voice-request) before and after speaking. In `copilotVoiceInput`, `asr_recovered_question_count` counts questions admitted through local recovery. `asr_last_question_recovery_reason` describes the latest recovery. `answer_sequence` increments when a conversational answer enters the speaker queue. For the same sequence, `answer_state` changes from `queued` to `finished` or `cancelled`. These values reset when Cerebro restarts.
+5. To diagnose silence, [check the microphone and recognition status](#check-a-silent-voice-request) before and after speaking. In `copilotVoiceInput`, compare `asr_submitted_ms` (audio sent to Apple Speech for this request) with `asr_processed_ms` (duration Apple reports processing). `asr_decoder_activity_age_ms` is the time since Apple last reported activity, with −1 before its first callback. `asr_stalled_decoder_repairs` counts automatic restarts for stalled decoding.
 
-![The status excerpt shows one recovered question, a final timeout, answer sequence 1 and answer state finished.](images/chatgpt-copilot/spoken-question-diagnostics.webp)
+ `asr_recovered_question_count` counts questions admitted through local recovery. `asr_last_question_recovery_reason` describes the latest recovery. Read `asr_last_question_recovery_scope` for `named` or `visitor`. When a question goes unanswered, `asr_last_endpoint_decision` can distinguish a closed visitor window (`no_visitor_window`) from an incomplete or unaddressed phrase (`unaddressed_or_incomplete`). `answer_sequence` increments when a conversational answer enters the speaker queue. For the same sequence, `answer_state` changes from `queued` to `finished` or `cancelled`. These values reset when Cerebro restarts.
+
+![The status excerpt shows 13,500 milliseconds submitted, 12,500 processed, a recovered visitor question and a finished answer.](images/chatgpt-copilot/spoken-question-diagnostics.webp)
 
 *This status command used simulated values. Finished means macOS reported that synthesis completed. Someone in the room can confirm what they heard.*
 

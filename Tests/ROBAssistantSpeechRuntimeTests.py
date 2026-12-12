@@ -47,7 +47,9 @@ fixture = r'''
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
 __MATCHER__
-@interface AVAudioPCMBuffer:NSObject @end
+@interface FixtureFormat:NSObject @property double sampleRate; @end
+@implementation FixtureFormat @end
+@interface AVAudioPCMBuffer:NSObject @property FixtureFormat *format; @property NSUInteger frameLength; @end
 @implementation AVAudioPCMBuffer @end
 @interface MockVoice:NSObject
 @property NSString *language;
@@ -114,8 +116,11 @@ enum {AVSpeechBoundaryImmediate=0};
 @property BOOL recognitionContainsSpeechOutput,speechQueueCancellationInProgress,localPriorityStopConsumed;
 @property NSUInteger assistantStatusGeneration,recognitionGeneration,localPriorityStopRecognitionGeneration,restarts,deliveredLocalFinalGeneration;
 @property Sink *delegate,*speechRequest,*task;
-@property (weak) Sink *endedLocalRequest;
+@property (weak) Sink *endedLocalRequest, *lastFedLocalRequest;
+@property NSTimeInterval localSubmittedSeconds, lastLocalBufferUptime, localInputEndedUptime;
+@property NSUInteger captureGeneration;
 #define SFSpeechAudioBufferRecognitionRequest Sink
+#define SFSpeechRecognitionTask Sink
 @property NSString *currentTextInput;
 @property NSTimer *debounceSpeechInputTimer;
 @property NSMutableArray *pendingSpeechUtterances;

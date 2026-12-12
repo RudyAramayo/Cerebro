@@ -22,7 +22,8 @@ speech = (ROOT / "Cerebro/ROBSpeechBox.m").read_text()
 controller = (ROOT / "Cerebro/ROBMainViewController.mm").read_text()
 tap = method(speech, "- (void)startAudioCapture")
 assert "generation != self.captureGeneration || buffer.frameLength == 0" in tap
-assert "generation == self.captureGeneration && request == self.speechRequest" in tap
+feed = method(speech, "- (void)processCapturedMicrophoneBuffer:(AVAudioPCMBuffer *)buffer")
+assert "generation == self.captureGeneration && request == self.speechRequest" in feed
 assert "self.captureGeneration++" in method(speech, "- (void)teardownAudioCapture")
 assert "self.recognitionGeneration += 1" in method(speech, "- (void)teardownSpeechRecognition")
 assert "self.inputHealthTimer invalidate" in method(speech, "- (void)endRecognizer")
@@ -87,7 +88,9 @@ static SFSpeechRecognizerAuthorizationStatus authorization = SFSpeechRecognizerA
 @property NSTimeInterval lastCaptureBufferUptime, inputUnhealthySince, nextInputRepairUptime;
 @property (strong) FixtureRequest *speechRequest;
 @property (weak) FixtureRequest *endedLocalRequest, *lastFedLocalRequest;
-@property NSTimeInterval lastLocalBufferUptime;
+@property NSTimeInterval lastLocalBufferUptime, localInputEndedUptime, localTaskStartUptime, localDecoderActivityUptime, localDecodedSeconds;
+@property NSTimeInterval lastStalledDecoderRepairUptime, localSubmittedSeconds, lastInputSignalUptime, lastInputVariationUptime, decoderSignalWatchUptime;
+@property NSUInteger stalledDecoderRepairs;
 @property (strong) FakeEngine *audioEngine;
 @property (strong) Sink *delegate;
 @property (strong) NSTimer *debounceSpeechInputTimer;
@@ -237,6 +240,21 @@ int main(int argc, char **argv) { @autoreleasepool {
     Box *quiet=[Box new]; quiet.currentRequestFed=YES;
     for (int i=1;i<=90;i++) tick(quiet,i,YES);
     check(quiet.starts==0,@"Silence producing PCM restarted healthy speech");
+    Box *blocked=[Box new]; blocked.currentRequestFed=YES; blocked.localTaskStartUptime=1;
+    blocked.localSubmittedSeconds=20; blocked.lastInputSignalUptime=20;
+    tick(blocked,20,YES);
+    check(!blocked.starts,@"A long idle or steady background interrupted a healthy starting task");
+    blocked.lastInputVariationUptime=21; tick(blocked,21,YES); tick(blocked,26,YES);
+    check(!blocked.starts,@"First speech after a long silence lost its decoding grace period");
+    tick(blocked,27,YES);
+    check(blocked.starts==1 && blocked.speechTears==1 && blocked.delegate.interruptions==1 &&
+          blocked.stalledDecoderRepairs==1 && !blocked.audioTears, @"Unprocessed changing PCM failed to restart only ASR or cancel supervision");
+    tick(blocked,28,YES);
+    check(blocked.stalledDecoderRepairs==1,@"Decoder repair did not back off");
+    Box *progress=[Box new]; progress.currentRequestFed=YES; progress.localTaskStartUptime=1;
+    progress.localSubmittedSeconds=30; progress.lastInputVariationUptime=20; tick(progress,20,YES);
+    progress.localDecodedSeconds=2; progress.localDecoderActivityUptime=24; tick(progress,27,YES); tick(progress,38,YES);
+    check(!progress.starts,@"Recently processed audio or silence falsely restarted listening");
     Box *stall=[Box new]; stall.currentRequestFed=YES; FakeEngine *prior=stall.audioEngine;
     tick(stall,10,YES); tick(stall,12,NO); tick(stall,14,NO);
     check(!stall.starts,@"Transient loss restarted the route");

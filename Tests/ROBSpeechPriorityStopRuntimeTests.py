@@ -49,7 +49,9 @@ fixture = r'''
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
 __MATCHER__
-@interface AVAudioPCMBuffer:NSObject @end
+@interface FixtureFormat:NSObject @property double sampleRate; @end
+@implementation FixtureFormat @end
+@interface AVAudioPCMBuffer:NSObject @property FixtureFormat *format; @property NSUInteger frameLength; @end
 @implementation AVAudioPCMBuffer @end
 @class ROBSpeechBox;
 @protocol ROBSpeechDelegate <NSObject>
@@ -83,7 +85,9 @@ __MATCHER__
 @property BOOL isSpeaking,isShuttingDown,hologramRecordingOwnsMicrophone,localPriorityStopConsumed,recognitionContainsSpeechOutput,assistantStatusInputSuppressed,copilotSpeechStopOnly,nativeCameraFilmingCue;
 @property NSUInteger recognitionGeneration,localPriorityStopRecognitionGeneration,acknowledgements,speechCancellations,deliveredLocalFinalGeneration;
 @property Request *speechRequest;
-@property (weak) Request *endedLocalRequest;
+@property (weak) Request *endedLocalRequest, *lastFedLocalRequest;
+@property NSTimeInterval localSubmittedSeconds, lastLocalBufferUptime, localInputEndedUptime;
+@property NSUInteger captureGeneration;
 #define SFSpeechAudioBufferRecognitionRequest Request
 @property NSTimer *debounceSpeechInputTimer;
 @property NSString *currentTextInput,*lastSpoken;

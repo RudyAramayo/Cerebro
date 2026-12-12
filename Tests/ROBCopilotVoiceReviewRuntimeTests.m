@@ -10,6 +10,9 @@
                       reply:(void (^)(NSDictionary *))reply;
 - (void)didRecognizeLocalMicrophoneText:(NSString *)text;
 - (void)speechBox:(id)box didRecoverLocalConversationQuestion:(NSString *)text;
+- (BOOL)canRecoverLocalVisitorQuestionFromSpeechBox:(id)box;
+- (BOOL)speechBoxRequestsLocalRepeat:(id)box;
+- (void)speechBox:(id)box didRecoverLocalVisitorQuestion:(NSString *)text;
 - (void)checkForVisitorGreetingAtUptime:(NSTimeInterval)now;
 - (void)didQueueAt:(NSTimeInterval)now;
 - (BOOL)didFinishSpeakingAt:(NSTimeInterval)now microphoneGeneration:(NSUInteger)generation;
@@ -34,6 +37,7 @@
 @property NSUInteger readbacks;
 @property NSUInteger taggedAnswers;
 @property (copy) NSString *recoveredQuestion;
+@property (copy) NSString *recoveredVisitorQuestion;
 @property NSUInteger captureGeneration;
 @property NSUInteger busyReadbackAttempts;
 @property(copy) NSString *utterance;
@@ -45,6 +49,11 @@
 - (BOOL)consumeRecoveredLocalConversationQuestion:(NSString *)text {
     if (![self.recoveredQuestion isEqual:text]) return NO;
     self.recoveredQuestion = nil;
+    return YES;
+}
+- (BOOL)consumeRecoveredLocalVisitorQuestion:(NSString *)text {
+    if (![self.recoveredVisitorQuestion isEqual:text]) return NO;
+    self.recoveredVisitorQuestion = nil;
     return YES;
 }
 - (BOOL)sayCopilotCue:(NSString *)cue completion:(void (^)(BOOL))completion {
@@ -125,6 +134,14 @@ static void verifyRecoveredQuestion(id controller, TestSpeech *speech, TestAI *a
         imp_implementationWithBlock(^BOOL(id receiver) { return NO; }));
     NSString *question = @"Rob what's the meaning of life";
     TestSpeech *other = [TestSpeech new];
+    check(![controller speechBoxRequestsLocalRepeat:other], @"stale microphone cannot request a repeat");
+    speech.busyReadbackAttempts = 1;
+    check(![controller speechBoxRequestsLocalRepeat:speech], @"busy speaker does not create a repeat receipt");
+    check([controller speechBoxRequestsLocalRepeat:speech] &&
+          [speech.utterance isEqual:@"I heard my name. Please repeat my name and the whole question."] &&
+          ![controller valueForKey:@"copilotVoiceInteractionID"] && !ai.count && !ai.recoveredPrompt &&
+          !speech.taggedAnswers && ![controller valueForKey:@"copilotPowerWakeInteraction"],
+          @"repeat prompt is local, fixed and has no answer, follow-up or power authority");
     other.recoveredQuestion = question;
     [controller speechBox:other didRecoverLocalConversationQuestion:question];
     [controller speechBox:speech didRecoverLocalConversationQuestion:question];
@@ -132,6 +149,7 @@ static void verifyRecoveredQuestion(id controller, TestSpeech *speech, TestAI *a
     speech.recoveredQuestion = question;
     [controller speechBox:speech didRecoverLocalConversationQuestion:question];
     NSUUID *token = [controller valueForKey:@"copilotVoiceInteractionID"];
+    check(![controller speechBoxRequestsLocalRepeat:speech], @"a repeat cannot interrupt the pending real answer");
     check([ai.recoveredPrompt isEqual:@"what's the meaning of life"] && token &&
           ![controller robAI:ai hasCurrentSpokenInteraction:token.UUIDString] && !ai.count &&
           ![controller valueForKey:@"copilotReviewToken"] && ![controller valueForKey:@"copilotCameraSession"] &&
@@ -152,6 +170,88 @@ static void verifyRecoveredQuestion(id controller, TestSpeech *speech, TestAI *a
     [controller didRecognizeLocalMicrophoneText:question];
     check(ai.count == 1 && [ai.command isEqual:question] && !ai.image && speech.taggedAnswers == 2,
           @"ordinary final still uses the configured provider once with no unsolicited image");
+}
+static void verifyRecoveredVisitorQuestion(id controller, TestSpeech *speech, TestAI *ai) {
+    Class visitClass = NSClassFromString(@"ROBVisitorGreeting");
+    __block BOOL fresh = YES;
+    method_setImplementation(class_getClassMethod(visitClass, NSSelectorFromString(@"enabled")),
+                             imp_implementationWithBlock(^BOOL(id receiver) { return YES; }));
+    method_setImplementation(class_getClassMethod(NSClassFromString(@"ROBCameraPower"), NSSelectorFromString(@"isStandby")),
+                             imp_implementationWithBlock(^BOOL(id receiver) { return NO; }));
+    method_setImplementation(class_getInstanceMethod(NSClassFromString(@"ROBCreditAutonomy"), NSSelectorFromString(@"active")),
+                             imp_implementationWithBlock(^BOOL(id receiver) { return NO; }));
+    method_setImplementation(class_getInstanceMethod([controller class], NSSelectorFromString(@"localPowerHasActiveMotion")),
+                             imp_implementationWithBlock(^BOOL(id receiver) { return NO; }));
+    // Swift tests cover the same-visit clock and scene freshness. Substitute only those scene-dependent decisions.
+    speech.captureGeneration = 5;
+    NSString *question = @"what's the meaning of life";
+    method_setImplementation(class_getInstanceMethod(visitClass, NSSelectorFromString(@"canResumeQuestionsAt:microphoneGeneration:")),
+                             imp_implementationWithBlock(^BOOL(id receiver, double now, NSUInteger generation) {
+        return fresh && generation == 5 && [[receiver valueForKey:@"hasGreetedVisit"] boolValue];
+    }));
+    method_setImplementation(class_getInstanceMethod(visitClass, NSSelectorFromString(@"canResumeQuestion:at:microphoneGeneration:")),
+                             imp_implementationWithBlock(^BOOL(id receiver, NSString *text, double now, NSUInteger generation) {
+        return fresh && generation == 5 && [text isEqual:question];
+    }));
+    id visit = [visitClass new];
+    [controller setValue:visit forKey:@"visitorGreeting"];
+    double now = NSProcessInfo.processInfo.systemUptime;
+    [visit didQueueAt:now];
+    speech.recoveredVisitorQuestion = question;
+    [controller speechBox:speech didRecoverLocalVisitorQuestion:question];
+    check(!ai.recoveredPrompt && ![controller canRecoverLocalVisitorQuestionFromSpeechBox:speech],
+          @"an unplayed greeting cannot recover ambient speech");
+    check([visit didFinishSpeakingAt:now microphoneGeneration:5], @"seed completed greeting");
+    check([controller canRecoverLocalVisitorQuestionFromSpeechBox:speech], @"available to a freshly observed greeted visitor");
+    speech.captureGeneration++;
+    check(![controller canRecoverLocalVisitorQuestionFromSpeechBox:speech], @"capture route change vetoes recovery");
+    speech.captureGeneration--;
+    fresh = NO;
+    check(![controller canRecoverLocalVisitorQuestionFromSpeechBox:speech], @"stale or absent person vetoes recovery");
+    fresh = YES;
+    [controller setValue:NSUUID.UUID forKey:@"copilotVoiceInteractionID"];
+    check(![controller canRecoverLocalVisitorQuestionFromSpeechBox:speech], @"an unrelated active conversation vetoes recovery");
+    [controller setValue:nil forKey:@"copilotVoiceInteractionID"];
+    [controller didRecognizeLocalMicrophoneText:@"hello"];
+    check([speech.utterance isEqual:@"Hi! How can I help?"] && [controller canRecoverLocalVisitorQuestionFromSpeechBox:speech],
+          @"after acknowledging an actual hello the open visitor conversation can admit the next question");
+    speech.recoveredQuestion = question;
+    [controller speechBox:speech didRecoverLocalVisitorQuestion:question];
+    check(!ai.recoveredPrompt, @"named question token cannot authorize an ambient question");
+    speech.recoveredVisitorQuestion = @"the sky looks blue";
+    [controller speechBox:speech didRecoverLocalVisitorQuestion:speech.recoveredVisitorQuestion];
+    check(!ai.recoveredPrompt, @"the visitor grammar rejects background statements");
+    speech.recoveredVisitorQuestion = question;
+    [controller speechBox:speech didRecoverLocalVisitorQuestion:question];
+    NSUUID *token = [controller valueForKey:@"copilotVoiceInteractionID"];
+    check([ai.recoveredPrompt isEqual:question] && token && ![controller robAI:ai hasCurrentSpokenInteraction:token.UUIDString] &&
+          ![controller valueForKey:@"copilotReviewToken"] && ![controller valueForKey:@"copilotCameraSession"] &&
+          ![[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue] &&
+          !ai.localVisitorPrompt && !ai.count && !performed && !sent, @"recovered visitor question has only local no-tool inference");
+    ai.reply(@"A local fixture reply.");
+    check([speech.utterance isEqual:@"A local fixture reply."] && speech.taggedAnswers == 1 &&
+          ![controller valueForKey:@"copilotVoiceInteractionID"], @"one tagged local readback completes the visitor turn");
+    ai.recoveredPrompt = nil;
+    [controller speechBox:speech didRecoverLocalVisitorQuestion:question];
+    check(!ai.recoveredPrompt, @"duplicate delivery cannot generate a second answer");
+    speech.recoveredVisitorQuestion = question;
+    [controller speechBox:speech didRecoverLocalVisitorQuestion:question];
+    fresh = NO;
+    ai.reply(@"An interrupted answer.");
+    check(speech.taggedAnswers == 1 && ![controller valueForKey:@"copilotVoiceInteractionID"],
+          @"a visitor who left during generation does not receive a readback");
+    fresh = YES;
+    speech.recoveredVisitorQuestion = question;
+    [controller speechBox:speech didRecoverLocalVisitorQuestion:question];
+    speech.busyReadbackAttempts = 1;
+    ai.reply(@"A late answer.");
+    fresh = NO;
+    runForUptime(.35);
+    check(![speech.utterance isEqual:@"A late answer."] && speech.taggedAnswers == 1 &&
+          ![controller valueForKey:@"copilotVoiceInteractionID"], @"departure while the speaker is busy discards pending audio");
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
+    fresh = YES;
+    check(![controller canRecoverLocalVisitorQuestionFromSpeechBox:speech], @"explicit close revokes same-visit recovery");
 }
 static void verifyVisitorReply(id controller, TestSpeech *speech, TestAI *ai) {
     Class visit = NSClassFromString(@"ROBVisitorGreeting");
@@ -468,6 +568,11 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (argc == 3 && strcmp(argv[2], "--recovered-question") == 0) {
         verifyRecoveredQuestion(controller, speech, ai);
         puts("Source-bound local question, answer readback, cancellation and ordinary final route passed.");
+        fflush(stdout); _Exit(0);
+    }
+    if (argc == 3 && strcmp(argv[2], "--recovered-visitor-question") == 0) {
+        verifyRecoveredVisitorQuestion(controller, speech, ai);
+        puts("Recovered visitor question, greeting, freshness, source, local-only reply and playback revocation passed.");
         fflush(stdout); _Exit(0);
     }
     if (argc == 3 && strcmp(argv[2], "--wake-handoff") == 0) {

@@ -47,6 +47,11 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 - (void)didRecognizeLocalMicrophoneText:(NSString *)transcript;
 /// A settled question from an unsuccessful local endpoint may receive an on-device, text-only answer.
 - (void)speechBox:(ROBSpeechBox *)source didRecoverLocalConversationQuestion:(NSString *)question;
+/// The controller checks the live greeting and current anonymous presence before and after endpointing.
+- (BOOL)canRecoverLocalVisitorQuestionFromSpeechBox:(ROBSpeechBox *)source;
+- (void)speechBox:(ROBSpeechBox *)source didRecoverLocalVisitorQuestion:(NSString *)question;
+/// An incomplete, settled named utterance may only request this fixed local repeat cue.
+- (BOOL)speechBoxRequestsLocalRepeat:(ROBSpeechBox *)source;
 - (BOOL)acceptLocalMicrophoneAuthorization:(NSString *)transcript;
 - (BOOL)shouldFinalizeLocalMicrophoneAuthorization:(NSString *)transcript;
 - (void)didCaptureAudioBuffer:(AVAudioPCMBuffer *)buffer;
@@ -89,6 +94,7 @@ FOUNDATION_EXPORT BOOL ROBLocalSpeechContainsPriorityStop(NSString * _Nullable t
 /// Available exactly once while delivering a clean final microphone power directive to its delegate.
 - (BOOL)consumeLocalPowerCommand:(NSString *)command;
 - (BOOL)consumeRecoveredLocalConversationQuestion:(NSString *)question;
+- (BOOL)consumeRecoveredLocalVisitorQuestion:(NSString *)question;
 - (BOOL)sayAssistantStatus:(NSString *)text completion:(void (^ _Nullable)(BOOL finished))completion;
 /// These local utterances preserve the microphone's priority Stop lane. Completion
 /// runs after the speaker tail and restoration of a fresh recognition request.

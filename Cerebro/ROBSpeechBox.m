@@ -88,20 +88,18 @@ static BOOL ROBLocalBareWake(NSString *text)
     return text.length > 0 && ROBLocalWakePrefixLength(text) == text.length;
 }
 
-// Recovery is deliberately narrower than normal dictation. Only a named
-// informational question can leave an endpoint that lacked an authoritative final.
-static BOOL ROBLocalRecoverableQuestion(NSString *text)
+// The body is shared by explicit names and current, controller-verified visitors.
+static NSString *ROBLocalQuestionKind(NSString *text)
 {
-    if (!text.length || text.length > 400) return NO;
+    if (!text.length || text.length > 400 || ROBLocalSpeechContainsPriorityStop(text) || ROBLocalConversationEndPhrase(text)) return @"excluded";
     NSUInteger prefix = ROBLocalWakePrefixLength(text);
-    if (prefix == NSNotFound || prefix == text.length || ROBLocalSpeechContainsPriorityStop(text)) return NO;
-    NSString *body = [[text substringFromIndex:prefix].lowercaseString stringByReplacingOccurrencesOfString:@"’" withString:@"'"];
+    if (prefix == text.length) return @"bare_name";
+    NSString *body = [[text substringFromIndex:prefix == NSNotFound ? 0 : prefix].lowercaseString stringByReplacingOccurrencesOfString:@"’" withString:@"'"];
     // On-device dictation can return "whats" as one token, including after an exact name.
     body = [body stringByReplacingOccurrencesOfString:@"^(what|where|who|how|when|why)s\\b"
                                             withString:@"$1 is" options:NSRegularExpressionSearch range:NSMakeRange(0, body.length)];
     NSArray<NSString *> *words = [[body componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet]
         filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
-    if (words.count < 3) return NO;
     static NSSet *questionWords, *verbs, *incompleteEndings, *actions;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -110,12 +108,12 @@ static BOOL ROBLocalRecoverableQuestion(NSString *text)
         incompleteEndings = [NSSet setWithArray:[@"a an the of and or to in at on for with from my your is are was were be do does did have has s re" componentsSeparatedByString:@" "]];
         actions = [NSSet setWithArray:[@"approve approval authorize confirm proceed cancel stop sleep close conversation record recording camera cameras film filming send share open enable disable move turn walk look grab pick grip release lift rotate laser arm arms motor servo execute run" componentsSeparatedByString:@" "]];
     });
-    if (![questionWords containsObject:words.firstObject] || [incompleteEndings containsObject:words.lastObject]) return NO;
-    if ([actions intersectsSet:[NSSet setWithArray:words]]) return NO;
+    if (!words.count || ![questionWords containsObject:words.firstObject] || [actions intersectsSet:[NSSet setWithArray:words]]) return @"excluded";
+    if (words.count < 3 || [incompleteEndings containsObject:words.lastObject]) return @"incomplete_question";
     for (NSUInteger i = 1; i < MIN(words.count - 1, 5U); i++) {
-        if ([verbs containsObject:words[i]]) return YES;
+        if ([verbs containsObject:words[i]]) return @"complete_question";
     }
-    return NO;
+    return @"incomplete_question";
 }
 
 static NSString *ROBLocalPowerPhrase(NSString *transcript)
@@ -253,13 +251,25 @@ NSString *ROBResolvedSpeechAcknowledgementPhrase(void)
 @property (atomic, assign) NSTimeInterval lastLocalBufferUptime;
 @property (atomic, assign) NSTimeInterval lastCaptureBufferUptime;
 @property (atomic, assign) double lastCaptureDBFS;
-@property (atomic, assign) NSTimeInterval lastInputSignalUptime;
+@property (atomic, assign) NSTimeInterval lastInputSignalUptime, lastInputVariationUptime;
+@property (nonatomic) NSTimeInterval decoderSignalWatchUptime;
 @property (nonatomic) NSTimeInterval lastLocalPartialUptime, lastLocalFinalUptime, lastAddressedFinalUptime, lastLocalErrorUptime;
 @property (nonatomic) NSTimeInterval lastRecoveredWakeUptime;
+@property (nonatomic) NSTimeInterval localTaskStartUptime, localDecoderActivityUptime, localDecodedSeconds;
+@property (nonatomic) NSTimeInterval lastStalledDecoderRepairUptime;
+@property (nonatomic) NSUInteger stalledDecoderRepairs;
+@property (atomic) NSTimeInterval localSubmittedSeconds;
+@property (atomic) double captureSampleRate;
+@property (atomic) NSUInteger captureChannelCount;
 @property (nonatomic) NSTimeInterval lastLocalTextChangeUptime, lastLocalEndpointUptime, lastRecoveredQuestionUptime;
+@property (nonatomic) NSTimeInterval localInputEndedUptime;
 @property (nonatomic) NSUInteger endpointCaptureGeneration, localQuestionRecoveryCount;
 @property (nonatomic, copy) NSString *settledLocalQuestion, *pendingRecoveredLocalQuestion;
-@property (nonatomic, copy) NSString *lastLocalPartialKind, *lastQuestionRecoveryReason;
+@property (nonatomic, copy) NSString *lastLocalPartialKind, *lastQuestionRecoveryReason, *lastLocalEndpointDecision;
+@property (nonatomic, copy) NSString *lastQuestionRecoveryScope, *settledLocalKind;
+@property (nonatomic) BOOL pendingRecoveredQuestionIsVisitor, hadLocalVisitorWindowAtFirstWords;
+@property (nonatomic) NSUInteger localVisitorWindowSnapshotGeneration;
+@property (nonatomic) NSTimeInterval lastLocalRepeatUptime;
 @property (nonatomic, copy) NSString *lastLocalFinalKind, *lastLocalErrorDomain;
 @property (nonatomic) NSInteger lastLocalErrorCode;
 @property (atomic, assign) NSUInteger captureGeneration;
@@ -933,7 +943,6 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     }
 
     [self teardownSpeechRecognition];
-    NSUInteger generation = self.recognitionGeneration;
     self.recognitionContainsSpeechOutput = self.isSpeaking || self.copilotSpeechStopOnly;
     self.settledLocalQuestion = nil;
 
@@ -951,81 +960,12 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     self.speechRequest.contextualStrings = @[@"Hey Rob", @"Rob", @"Hey Robbie", @"stop listening", @"Rob, cameras off", @"Rob, cameras on", @"Rob, go to sleep"];
     self.speechRequest.requiresOnDeviceRecognition = YES;
 
-    __weak typeof(self) weakSelf = self;
-    self.task = [self.speechRecognizer recognitionTaskWithRequest:self.speechRequest resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) self = weakSelf;
-            if (!self || self.isShuttingDown || generation != self.recognitionGeneration) {
-                return;
-            }
-
-            BOOL isFinal = result.isFinal;
-            NSString *transcription = result.bestTranscription.formattedString;
-            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-            if (transcription.length && isFinal) {
-                self.lastLocalFinalUptime = now;
-                if (self.isSpeaking || self.assistantStatusInputSuppressed || self.recognitionContainsSpeechOutput) {
-                    self.lastLocalFinalKind = @"during_output";
-                } else if (ROBLocalWakePrefixLength(transcription) != NSNotFound) {
-                    self.lastLocalFinalKind = @"starts_with_name";
-                    self.lastAddressedFinalUptime = now;
-                } else {
-                    self.lastLocalFinalKind = @"no_leading_name";
-                }
-            } else if (transcription.length) {
-                self.lastLocalPartialUptime = now;
-                if (![self.currentTextInput isEqualToString:transcription]) self.lastLocalTextChangeUptime = now;
-                self.lastLocalPartialKind = (self.isSpeaking || self.assistantStatusInputSuppressed || self.recognitionContainsSpeechOutput)
-                    ? @"during_output" : (ROBLocalWakePrefixLength(transcription) == NSNotFound ? @"no_leading_name" : @"starts_with_name");
-            }
-            if (error) {
-                self.lastLocalErrorUptime = now;
-                self.lastLocalErrorDomain = error.domain;
-                self.lastLocalErrorCode = error.code;
-            }
-            // A newer hypothesis (including Stop) supersedes the settled wording.
-            if (transcription.length && ![self.settledLocalQuestion isEqualToString:transcription]) self.settledLocalQuestion = nil;
-            BOOL noSpeech = [error.domain isEqual:@"kAFAssistantErrorDomain"] && error.code == 1110;
-            BOOL emptyFinal = isFinal && !error && !transcription.length;
-            BOOL recoveredQuestion = (noSpeech || emptyFinal) && [self recoverTerminalLocalQuestion:transcription generation:generation
-                reason:noSpeech ? @"no_speech" : @"empty_final"];
-            BOOL recoveredWake = !recoveredQuestion && [self recoverListeningWakeFromResult:result error:error generation:generation];
-            // An error callback cannot authorize a positive action. Negative interruption remains available.
-            if (!recoveredWake && !recoveredQuestion && (!error || ROBLocalSpeechContainsPriorityStop(transcription) || ROBLocalConversationEndPhrase(transcription))) {
-                [self processLocalRecognitionTranscript:transcription isFinal:isFinal generation:generation];
-            }
-
-            if (error || isFinal) {
-                if (generation != self.recognitionGeneration) { return; }
-                if (error) {
-                    NSLog(@"Speech recognition error: %@", error.localizedDescription);
-                    BOOL dictationIsDisabled =
-                        ([error.domain isEqualToString:@"kLSRErrorDomain"] && error.code == 201) ||
-                        [error.localizedDescription localizedCaseInsensitiveContainsString:@"Dictation are disabled"] ||
-                        [error.localizedDescription localizedCaseInsensitiveContainsString:@"Dictation is disabled"] ||
-                        [error.localizedDescription localizedCaseInsensitiveContainsString:@"Siri and Dictation are disabled"];
-                    if (dictationIsDisabled) {
-                        // This is a persistent system preference, not a
-                        // transient recognition failure. Keep the shared audio
-                        // tap alive for local consumers, but stop retrying Apple Speech
-                        // until Cerebro is relaunched after Dictation is enabled.
-                        self.localRecognitionUnavailable = YES;
-                        [self teardownSpeechRecognition];
-                        NSLog(@"Local Apple speech recognition is disabled");
-                        return;
-                    }
-                }
-                if (isFinal && !error) {
-                    // A successful endpoint can accept the next utterance immediately.
-                    // Keep the retry delay for actual Apple Speech errors.
-                    [self teardownSpeechRecognition];
-                    [self startRecognizer];
-                } else {
-                    [self scheduleRecognizerRestart];
-                }
-            }
-        });
-    }];
+    self.speechRecognizer.queue = NSOperationQueue.mainQueue;
+    self.localTaskStartUptime = NSProcessInfo.processInfo.systemUptime;
+    self.localDecoderActivityUptime = 0;
+    self.localDecodedSeconds = 0;
+    self.decoderSignalWatchUptime = 0;
+    self.task = [self.speechRecognizer recognitionTaskWithRequest:self.speechRequest delegate:self];
 
     NSLog(@"Starting speech recognizer with locale %@", locale);
 }
@@ -1071,14 +1011,59 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     if (!request || request == self.endedLocalRequest) return;
     // A quiet partial asks Apple for its final. Another tap buffer cannot reopen that request.
     self.endedLocalRequest = request;
+    self.localInputEndedUptime = NSProcessInfo.processInfo.systemUptime;
     [request endAudio];
 }
 
 - (BOOL)consumeRecoveredLocalConversationQuestion:(NSString *)question
 {
-    if (!NSThread.isMainThread || ![self.pendingRecoveredLocalQuestion isEqualToString:question]) return NO;
+    if (!NSThread.isMainThread || self.pendingRecoveredQuestionIsVisitor || ![self.pendingRecoveredLocalQuestion isEqualToString:question]) return NO;
     self.pendingRecoveredLocalQuestion = nil;
     return YES;
+}
+
+- (BOOL)consumeRecoveredLocalVisitorQuestion:(NSString *)question
+{
+    if (!NSThread.isMainThread || !self.pendingRecoveredQuestionIsVisitor || ![self.pendingRecoveredLocalQuestion isEqualToString:question]) return NO;
+    self.pendingRecoveredLocalQuestion = nil;
+    return YES;
+}
+
+- (BOOL)hasLocalVisitorQuestionWindow
+{
+    return [self.delegate respondsToSelector:@selector(canRecoverLocalVisitorQuestionFromSpeechBox:)] &&
+        [self.delegate canRecoverLocalVisitorQuestionFromSpeechBox:self];
+}
+
+- (void)snapshotLocalVisitorWindowAtFirstWords
+{
+    if (self.localVisitorWindowSnapshotGeneration == self.recognitionGeneration) return;
+    self.localVisitorWindowSnapshotGeneration = self.recognitionGeneration;
+    self.hadLocalVisitorWindowAtFirstWords = [self hasLocalVisitorQuestionWindow];
+}
+
+- (void)snapshotLocalEndpointCandidate
+{
+    self.settledLocalQuestion = nil;
+    self.settledLocalKind = nil;
+    NSString *text = self.currentTextInput;
+    [self snapshotLocalVisitorWindowAtFirstWords];
+    BOOL named = ROBLocalWakePrefixLength(text) != NSNotFound;
+    NSString *kind = ROBLocalQuestionKind(text);
+    if ([kind isEqual:@"complete_question"]) {
+        if (!named && (!self.hadLocalVisitorWindowAtFirstWords || ![self hasLocalVisitorQuestionWindow])) {
+            self.lastLocalEndpointDecision = @"no_visitor_window";
+            return;
+        }
+        self.settledLocalKind = named ? @"named" : @"visitor";
+    } else if (named && ([kind isEqual:@"bare_name"] || [kind isEqual:@"incomplete_question"])) {
+        self.settledLocalKind = @"repeat";
+    } else {
+        self.lastLocalEndpointDecision = named ? @"ineligible_named_wording" : @"unaddressed_or_incomplete";
+        return;
+    }
+    self.settledLocalQuestion = text;
+    self.lastLocalEndpointDecision = [@"awaiting_final_" stringByAppendingString:self.settledLocalKind];
 }
 
 - (BOOL)recoverSettledLocalQuestionForGeneration:(NSUInteger)generation reason:(NSString *)reason
@@ -1092,19 +1077,41 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         self.endedLocalRequest != self.speechRequest || self.captureGeneration != self.endpointCaptureGeneration ||
         self.lastCaptureBufferUptime <= 0 || now - self.lastCaptureBufferUptime > 1.5 ||
         self.recognitionGeneration != generation || self.deliveredLocalFinalGeneration == generation ||
-        (self.localPriorityStopConsumed && self.localPriorityStopRecognitionGeneration == generation) ||
-        ![self.delegate respondsToSelector:@selector(speechBox:didRecoverLocalConversationQuestion:)]) return NO;
+        (self.localPriorityStopConsumed && self.localPriorityStopRecognitionGeneration == generation)) return NO;
+    BOOL visitor = [self.settledLocalKind isEqual:@"visitor"];
+    BOOL repeat = [self.settledLocalKind isEqual:@"repeat"];
+    SEL target = visitor ? @selector(speechBox:didRecoverLocalVisitorQuestion:) :
+                 repeat ? @selector(speechBoxRequestsLocalRepeat:) : @selector(speechBox:didRecoverLocalConversationQuestion:);
+    if ((visitor && ![self hasLocalVisitorQuestionWindow]) || ![self.delegate respondsToSelector:target]) {
+        self.lastLocalEndpointDecision = @"delivery_unavailable";
+        return NO;
+    }
+    if (repeat && self.lastLocalRepeatUptime > 0 && now - self.lastLocalRepeatUptime < 12) {
+        self.lastLocalEndpointDecision = @"repeat_cooldown";
+        return NO;
+    }
     self.settledLocalQuestion = nil;
     self.deliveredLocalFinalGeneration = generation;
     self.currentTextInput = @"";
+    if (repeat) {
+        BOOL queued = [self.delegate speechBoxRequestsLocalRepeat:self];
+        if (queued) self.lastLocalRepeatUptime = now;
+        self.lastLocalEndpointDecision = queued ? @"repeat_queued" : @"repeat_declined";
+        return YES;
+    }
     self.pendingRecoveredLocalQuestion = question;
-    [self.delegate speechBox:self didRecoverLocalConversationQuestion:question];
+    self.pendingRecoveredQuestionIsVisitor = visitor;
+    if (visitor) [self.delegate speechBox:self didRecoverLocalVisitorQuestion:question];
+    else [self.delegate speechBox:self didRecoverLocalConversationQuestion:question];
     BOOL consumed = self.pendingRecoveredLocalQuestion == nil;
     self.pendingRecoveredLocalQuestion = nil;
+    self.pendingRecoveredQuestionIsVisitor = NO;
+    self.lastLocalEndpointDecision = consumed ? @"recovered_question" : @"delivery_declined";
     if (consumed) {
         self.localQuestionRecoveryCount++;
         self.lastRecoveredQuestionUptime = now;
         self.lastQuestionRecoveryReason = reason;
+        self.lastQuestionRecoveryScope = visitor ? @"visitor" : @"named";
     }
     return YES;
 }
@@ -1112,35 +1119,41 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 - (BOOL)recoverTerminalLocalQuestion:(NSString *)terminalText generation:(NSUInteger)generation reason:(NSString *)reason
 {
     if (!self.settledLocalQuestion) {
-        // Apple may terminate before our endpoint timer. Only accept its existing
-        // hypothesis after the same quiet, stable interval required by the timer.
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
         NSTimeInterval stable = now - self.lastLocalTextChangeUptime;
-        if (!self.speechRequest || self.speechRequest == self.endedLocalRequest ||
-            self.speechRequest != self.lastFedLocalRequest || generation != self.recognitionGeneration ||
-            stable < 1.2 || stable > 5 || now - self.lastInputSignalUptime < 0.45 ||
-            (terminalText.length && ![terminalText isEqualToString:self.currentTextInput]) ||
-            !ROBLocalRecoverableQuestion(self.currentTextInput)) return NO;
+        BOOL ended = self.speechRequest && self.speechRequest == self.endedLocalRequest;
+        if (!self.speechRequest || self.speechRequest != self.lastFedLocalRequest || generation != self.recognitionGeneration ||
+            stable < 1.2 || stable > 5 || (!ended && now - self.lastInputSignalUptime < 0.45) ||
+            (ended && self.captureGeneration != self.endpointCaptureGeneration) ||
+            (terminalText.length && ![terminalText isEqualToString:self.currentTextInput])) return NO;
+        [self snapshotLocalEndpointCandidate];
+        if (!self.settledLocalQuestion) return NO;
         self.lastLocalEndpointUptime = now;
         self.endpointCaptureGeneration = self.captureGeneration;
-        self.settledLocalQuestion = self.currentTextInput;
-        [self endLocalRecognitionInput];
+        if (!ended) [self endLocalRecognitionInput];
     }
     return [self recoverSettledLocalQuestionForGeneration:generation reason:reason];
 }
 
 - (void)finishSettledLocalInputForGeneration:(NSUInteger)generation
 {
-    if (generation != self.recognitionGeneration || !self.speechRequest || self.speechRequest == self.endedLocalRequest) return;
+    if (generation != self.recognitionGeneration || !self.speechRequest || self.deliveredLocalFinalGeneration == generation) return;
+    BOOL ended = self.speechRequest == self.endedLocalRequest;
+    if (ended && self.captureGeneration != self.endpointCaptureGeneration) return;
     self.lastLocalEndpointUptime = NSProcessInfo.processInfo.systemUptime;
     self.endpointCaptureGeneration = self.captureGeneration;
-    self.settledLocalQuestion = ROBLocalRecoverableQuestion(self.currentTextInput) ? self.currentTextInput : nil;
-    [self endLocalRecognitionInput];
-    // Explicitly finish recognition of the audio already submitted to Apple.
-    [self.task finish];
+    [self snapshotLocalEndpointCandidate];
+    if (!ended) {
+        [self endLocalRecognitionInput];
+        [self.task finish];
+    }
     if (!self.settledLocalQuestion) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (![self recoverSettledLocalQuestionForGeneration:generation reason:@"final_timeout"]) return;
+    NSTimeInterval endpointTime = self.lastLocalEndpointUptime;
+    // A correction has its own quiet-word interval, but Apple already had time
+    // to finalize this exact audio. Do not restart the grace on every revision.
+    NSTimeInterval remaining = MAX(0, self.localInputEndedUptime + 2 - NSProcessInfo.processInfo.systemUptime);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.lastLocalEndpointUptime != endpointTime || ![self recoverSettledLocalQuestionForGeneration:generation reason:@"final_timeout"]) return;
         if (self.recognitionGeneration == generation) {
             [self teardownSpeechRecognition];
             [self startRecognizer];
@@ -1259,7 +1272,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
         }
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
         NSTimeInterval lastSignal = self.lastInputSignalUptime;
-        if (!pendingAnswer && now < deadline && lastSignal > 0 && now - lastSignal < 0.45) return;
+        if (!pendingAnswer && self.speechRequest != self.endedLocalRequest && now < deadline && lastSignal > 0 && now - lastSignal < 0.45) return;
         [timer invalidate];
         [self finishSettledLocalInputForGeneration:generation];
     }];
@@ -1274,8 +1287,18 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     // Keep on-device interruption listening during TTS. Cloud conversation
     // remains muted so ROB's speaker output is not streamed back as a turn.
     if (self.isSpeaking || self.assistantStatusInputSuppressed) { self.recognitionContainsSpeechOutput = YES; }
+    NSUInteger generation = self.captureGeneration;
     SFSpeechAudioBufferRecognitionRequest *request = self.speechRequest;
-    if (request != self.endedLocalRequest) [request appendAudioPCMBuffer:buffer];
+    if (request && request != self.endedLocalRequest) {
+        [request appendAudioPCMBuffer:buffer];
+        if (generation == self.captureGeneration && request == self.speechRequest && request != self.endedLocalRequest) {
+            double rate = buffer.format.sampleRate;
+            NSTimeInterval submitted = self.lastFedLocalRequest == request ? self.localSubmittedSeconds : 0;
+            self.localSubmittedSeconds = submitted + (rate > 0 ? buffer.frameLength / rate : 0);
+            self.lastLocalBufferUptime = NSProcessInfo.processInfo.systemUptime;
+            self.lastFedLocalRequest = request;
+        }
+    }
     if (!self.isSpeaking && !self.assistantStatusInputSuppressed && [self.delegate respondsToSelector:@selector(didCaptureAudioBuffer:)]) {
         [self.delegate didCaptureAudioBuffer:buffer];
     }
@@ -1293,6 +1316,27 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
     BOOL tapFresh = self.microphoneTapInstalled && self.audioEngine.isRunning &&
         self.lastCaptureBufferUptime > 0 && now - self.lastCaptureBufferUptime < 1.5;
     if (tapFresh && [self localSpeechRequestReceivesAudio]) {
+        // Silence can leave a healthy Apple task in Starting. Repair only after
+        // recent input signal and sustained, unprocessed PCM on this exact request.
+        NSTimeInterval activity = MAX(self.localTaskStartUptime, self.localDecoderActivityUptime);
+        // Arm only on changing, audible input. Allow a new speaker to finish before repairing:
+        // a long idle request must not be replaced as soon as the next person starts talking.
+        if (self.decoderSignalWatchUptime <= activity) self.decoderSignalWatchUptime = 0;
+        if (!self.decoderSignalWatchUptime && self.lastInputVariationUptime > activity && now - self.lastInputVariationUptime < 2)
+            self.decoderSignalWatchUptime = self.lastInputVariationUptime;
+        BOOL decoderStalled = self.localTaskStartUptime > 0 && now - activity >= 12 &&
+            self.decoderSignalWatchUptime > 0 && now - self.decoderSignalWatchUptime >= 6 &&
+            self.localSubmittedSeconds - self.localDecodedSeconds >= 10 &&
+            (self.lastStalledDecoderRepairUptime == 0 || now - self.lastStalledDecoderRepairUptime >= 30);
+        if (decoderStalled) {
+            self.stalledDecoderRepairs++;
+            self.lastStalledDecoderRepairUptime = now;
+            [self teardownSpeechRecognition];
+            if ([self.delegate respondsToSelector:@selector(localMicrophoneInputWasInterrupted)]) {
+                [self.delegate localMicrophoneInputWasInterrupted];
+            }
+            [self startRecognizer];
+        }
         self.inputUnhealthySince = 0; self.nextInputRepairUptime = 0; self.inputRepairAttempts = 0; return;
     }
     if (self.inputUnhealthySince == 0) { self.inputUnhealthySince = now; return; }
@@ -1344,17 +1388,15 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
             if (!self || generation != self.captureGeneration || buffer.frameLength == 0) { return; }
             NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
             double dbfs = ROBLocalInputRMSDBFS(buffer);
+            if (generation != self.captureGeneration) return;
+            if (self.lastCaptureBufferUptime > 0 && dbfs >= -48 && fabs(dbfs - self.lastCaptureDBFS) >= 5)
+                self.lastInputVariationUptime = now;
             self.lastCaptureDBFS = dbfs;
             if (dbfs >= -45.) self.lastInputSignalUptime = now;
             self.lastCaptureBufferUptime = now;
-            SFSpeechAudioBufferRecognitionRequest *request = self.speechRequest;
+            self.captureSampleRate = buffer.format.sampleRate;
+            self.captureChannelCount = buffer.format.channelCount;
             [self processCapturedMicrophoneBuffer:buffer];
-            if (request && generation == self.captureGeneration && request == self.speechRequest &&
-                request != self.endedLocalRequest &&
-                (!self.assistantStatusInputSuppressed || self.copilotSpeechStopOnly)) {
-                self.lastLocalBufferUptime = NSProcessInfo.processInfo.systemUptime;
-                self.lastFedLocalRequest = request;
-            }
         }];
         self.microphoneTapInstalled = YES;
     }
@@ -1410,8 +1452,9 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 {
     self.recognitionGeneration += 1;
     [self endLocalRecognitionInput];
-    [self.task cancel];
+    SFSpeechRecognitionTask *retired = self.task;
     self.task = nil;
+    [retired cancel];
     self.speechRequest = nil;
 }
 
@@ -1419,6 +1462,7 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 {
     self.captureGeneration++;
     self.lastCaptureBufferUptime = 0;
+    self.lastInputVariationUptime = 0;
     if (self.audioEngine) {
         [self.audioEngine stop];
         if (self.microphoneTapInstalled) {
@@ -1489,37 +1533,113 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
 
 
 
-// Called when the task first detects speech in the source audio
+// Speech delivers these callbacks on the configured main queue. Ignore callbacks
+// from a task retired by a Stop, recording transition, speaker tail or route change.
 - (void)speechRecognitionDidDetectSpeech:(SFSpeechRecognitionTask *)task
 {
-    NSLog(@"didDetectSpeech - %@", task);
+    if (task == self.task && !self.isShuttingDown) self.localDecoderActivityUptime = NSProcessInfo.processInfo.systemUptime;
 }
 
+- (void)speechRecognitionTask:(SFSpeechRecognitionTask *)task didProcessAudioDuration:(NSTimeInterval)duration
+{
+    if (task != self.task || self.isShuttingDown || !isfinite(duration) || duration <= self.localDecodedSeconds) return;
+    self.localDecodedSeconds = duration;
+    self.localDecoderActivityUptime = NSProcessInfo.processInfo.systemUptime;
+}
 
+- (void)speechRecognitionTask:(SFSpeechRecognitionTask *)task didHypothesizeTranscription:(SFTranscription *)transcription
+{
+    if (task != self.task || self.isShuttingDown) return;
+    [self receiveLocalTranscription:transcription.formattedString result:nil final:NO error:nil];
+}
 
-- (void)speechRecognitionTask:(SFSpeechRecognitionTask *)task didFinishRecognition:(SFSpeechRecognitionResult *)result {
-    
-    NSLog(@"speechRecognitionTask:(SFSpeechRecognitionTask *)task didFinishRecognition");
-    NSString * translatedString = [[[result bestTranscription] formattedString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    
-    NSLog(@"%@",translatedString);
-    
-    if ([result isFinal]) {
-        // The microphone tap is shared with Gemini and must remain installed
-        // while the local recognizer rolls over to a fresh request.
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self scheduleRecognizerRestart];
-        });
+- (void)speechRecognitionTask:(SFSpeechRecognitionTask *)task didFinishRecognition:(SFSpeechRecognitionResult *)result
+{
+    if (task != self.task || self.isShuttingDown) return;
+    [self receiveLocalTranscription:result.bestTranscription.formattedString result:result final:YES error:task.error];
+    if (task == self.task) [self endLocalRecognitionInput];
+}
+
+- (void)receiveLocalTranscription:(NSString *)transcription result:(SFSpeechRecognitionResult *)result
+                          final:(BOOL)isFinal error:(NSError *)error
+{
+    NSUInteger generation = self.recognitionGeneration;
+    self.localDecoderActivityUptime = NSProcessInfo.processInfo.systemUptime;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (transcription.length && isFinal) {
+        self.lastLocalFinalUptime = now;
+        if (self.isSpeaking || self.assistantStatusInputSuppressed || self.recognitionContainsSpeechOutput) {
+            self.lastLocalFinalKind = @"during_output";
+        } else if (ROBLocalWakePrefixLength(transcription) != NSNotFound) {
+            self.lastLocalFinalKind = @"starts_with_name";
+            self.lastAddressedFinalUptime = now;
+        } else {
+            self.lastLocalFinalKind = @"no_leading_name";
+        }
+    } else if (transcription.length) {
+        [self snapshotLocalVisitorWindowAtFirstWords];
+        self.lastLocalPartialUptime = now;
+        if (![self.currentTextInput isEqualToString:transcription]) self.lastLocalTextChangeUptime = now;
+        self.lastLocalPartialKind = (self.isSpeaking || self.assistantStatusInputSuppressed || self.recognitionContainsSpeechOutput)
+            ? @"during_output" : (ROBLocalWakePrefixLength(transcription) == NSNotFound ? @"no_leading_name" : @"starts_with_name");
+    }
+    if (error) {
+        self.lastLocalErrorUptime = now;
+        self.lastLocalErrorDomain = error.domain;
+        self.lastLocalErrorCode = error.code;
+    }
+    // A newer hypothesis (including Stop) supersedes the settled wording.
+    if (transcription.length && ![self.settledLocalQuestion isEqualToString:transcription]) self.settledLocalQuestion = nil;
+    BOOL noSpeech = [error.domain isEqual:@"kAFAssistantErrorDomain"] && error.code == 1110;
+    BOOL emptyFinal = isFinal && !error && !transcription.length;
+    BOOL recoveredQuestion = (noSpeech || emptyFinal) && [self recoverTerminalLocalQuestion:transcription generation:generation
+        reason:noSpeech ? @"no_speech" : @"empty_final"];
+    BOOL recoveredWake = !recoveredQuestion && [self recoverListeningWakeFromResult:result error:error generation:generation];
+    // An error callback cannot authorize a positive action. Negative interruption remains available.
+    if (!recoveredWake && !recoveredQuestion && (!error || ROBLocalSpeechContainsPriorityStop(transcription) || ROBLocalConversationEndPhrase(transcription))) {
+        [self processLocalRecognitionTranscript:transcription isFinal:isFinal generation:generation];
     }
 }
 
-
-
-// Called for all recognitions, including non-final hypothesis
-- (void)speechRecognitionTask:(SFSpeechRecognitionTask *)task didHypothesizeTranscription:(SFTranscription *)transcription
+- (void)speechRecognitionTaskFinishedReadingAudio:(SFSpeechRecognitionTask *)task
 {
-    NSString * translatedString = [transcription formattedString];
-    NSLog(@"didHypothesizeTranscription - %@", translatedString);
+    if (task != self.task || self.isShuttingDown || !self.speechRequest || self.speechRequest == self.endedLocalRequest) return;
+    // Apple's own endpoint can precede our quiet timer. Stop submitting PCM to
+    // this task while leaving buffered hypotheses and final delivery intact.
+    self.endpointCaptureGeneration = self.captureGeneration;
+    self.lastLocalEndpointUptime = NSProcessInfo.processInfo.systemUptime;
+    [self endLocalRecognitionInput];
+}
+
+- (void)speechRecognitionTaskWasCancelled:(SFSpeechRecognitionTask *)task
+{
+    if (task == self.task && !self.isShuttingDown) [self scheduleRecognizerRestart];
+}
+
+- (void)speechRecognitionTask:(SFSpeechRecognitionTask *)task didFinishSuccessfully:(BOOL)success
+{
+    if (task != self.task || self.isShuttingDown) return;
+    NSError *error = task.error;
+    if (error || (success && self.deliveredLocalFinalGeneration != self.recognitionGeneration)) {
+        [self receiveLocalTranscription:nil result:nil final:success error:error];
+        if (task != self.task) return;
+    }
+    if (!success || error) {
+        BOOL dictationIsDisabled = ([error.domain isEqual:@"kLSRErrorDomain"] && error.code == 201) ||
+            [error.localizedDescription localizedCaseInsensitiveContainsString:@"Dictation are disabled"] ||
+            [error.localizedDescription localizedCaseInsensitiveContainsString:@"Dictation is disabled"] ||
+            [error.localizedDescription localizedCaseInsensitiveContainsString:@"Siri and Dictation are disabled"];
+        if (dictationIsDisabled) {
+            self.localRecognitionUnavailable = YES;
+            [self teardownSpeechRecognition];
+        } else {
+            [self scheduleRecognizerRestart];
+        }
+        return;
+    }
+    // Roll over after Apple has finished the task, keeping the shared capture engine alive.
+    [self teardownSpeechRecognition];
+    [self startRecognizer];
 }
 
 #pragma mark - NSSpeechRecognizerDelegate
@@ -1646,12 +1766,22 @@ matchesLanguagePrefixes:(NSArray<NSString *> *)languagePrefixes
              @"tap_last_signal_age_ms": ROBLocalAgeMilliseconds(now, self.lastInputSignalUptime),
              @"asr_last_partial_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalPartialUptime),
              @"asr_last_final_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalFinalUptime),
+             @"capture_sample_rate_hz": @(self.captureSampleRate), @"capture_channels": @(self.captureChannelCount),
+             @"asr_request_generation": @(self.recognitionGeneration),
+             @"asr_request_age_ms": ROBLocalAgeMilliseconds(now, self.localTaskStartUptime),
+             @"asr_submitted_ms": @(self.speechRequest && self.lastFedLocalRequest == self.speechRequest ? llround(1000*self.localSubmittedSeconds) : 0),
+             @"asr_processed_ms": @(llround(1000*self.localDecodedSeconds)),
+             @"asr_decoder_activity_age_ms": ROBLocalAgeMilliseconds(now, self.localDecoderActivityUptime),
+             @"asr_stalled_decoder_repairs": @(self.stalledDecoderRepairs),
              @"asr_last_final_kind": self.lastLocalFinalKind ?: @"none",
              @"asr_last_partial_kind": self.lastLocalPartialKind ?: @"none",
              @"asr_last_endpoint_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalEndpointUptime),
              @"asr_last_recovered_question_age_ms": ROBLocalAgeMilliseconds(now, self.lastRecoveredQuestionUptime),
              @"asr_recovered_question_count": @(self.localQuestionRecoveryCount),
              @"asr_last_question_recovery_reason": self.lastQuestionRecoveryReason ?: @"none",
+             @"asr_last_question_recovery_scope": self.lastQuestionRecoveryScope ?: @"none",
+             @"asr_last_endpoint_decision": self.lastLocalEndpointDecision ?: @"none",
+             @"asr_last_repeat_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalRepeatUptime),
              @"asr_last_recovered_wake_age_ms": ROBLocalAgeMilliseconds(now, self.lastRecoveredWakeUptime),
              @"asr_last_addressed_final_age_ms": ROBLocalAgeMilliseconds(now, self.lastAddressedFinalUptime),
              @"asr_last_error_age_ms": ROBLocalAgeMilliseconds(now, self.lastLocalErrorUptime),
