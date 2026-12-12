@@ -27,6 +27,7 @@
 @property BOOL isLocalCopilotVoiceReady;
 @property BOOL hasPendingLocalMicrophoneText;
 @property NSUInteger readbacks;
+@property NSUInteger busyReadbackAttempts;
 @property(copy) NSString *utterance;
 @property(copy) void (^completion)(BOOL);
 @property BOOL delayReadback;
@@ -38,6 +39,7 @@
     return YES;
 }
 - (BOOL)sayCopilotReadback:(NSString *)text completion:(void (^)(BOOL))completion {
+    if (self.busyReadbackAttempts) { self.busyReadbackAttempts--; return NO; }
     self.readbacks++;
     self.utterance = text;
     if (self.delayReadback) { self.completion = completion; }
@@ -175,7 +177,7 @@ static void verifyWakeHandoff(id controller, TestSpeech *speech, TestAI *ai) {
     NSUInteger priorReadbacks = speech.readbacks;
     runForUptime(45.3);
     check(![controller valueForKey:@"copilotVoiceInteractionID"] && ai.count == priorTurns &&
-          [[statuses objectForKey:controller] containsString:@"didn’t catch a request"] && speech.readbacks == priorReadbacks + 1 &&
+          [[statuses objectForKey:controller] containsString:@"didn’t catch your request"] && speech.readbacks == priorReadbacks + 1 &&
           [speech.utterance isEqual:@"I didn’t catch your request. Say my name and your request together."],
           @"unanswered wake closes, shows recovery and gives a single spoken cue without another model turn");
     check(![partial valueForKey:@"copilotVoiceInteractionID"] && partialSpeech.readbacks == 1,
@@ -212,11 +214,27 @@ static void verifyRoomAttention(id controller, TestSpeech *speech, TestAI *ai) {
     NSUInteger before = ai.count;
     [controller didRecognizeLocalMicrophoneText:@"Someone mentioned Rob"];
     check(!starts && ai.count == before, @"nearby unaddressed words cannot open a conversation or camera");
+    speech.busyReadbackAttempts = 2;
+    [controller didRecognizeLocalMicrophoneText:@"ROB what's the weather"];
+    runForUptime(0.85);
+    check([speech.utterance isEqual:@"What city or postal code should I use for the weather?"] &&
+          ai.count == before && !starts && !speech.busyReadbackAttempts,
+          @"spoken weather survives a busy speaker without Astra or camera movement");
+    speech.busyReadbackAttempts = 1;
+    [controller didRecognizeLocalMicrophoneText:@"ROB what's the weather"];
+    runForUptime(0.1);
+    [controller didRecognizeLocalMicrophoneText:@"end conversation"];
+    NSUInteger closedReadbacks = speech.readbacks;
+    runForUptime(0.4);
+    check(speech.readbacks == closedReadbacks, @"closing a busy weather interaction discards its pending audio");
+    [controller didRecognizeLocalMicrophoneText:@"Seattle"];
+    check(ai.count == before && ![controller valueForKey:@"copilotVoiceInteractionID"],
+          @"unaddressed place after closing cannot run a forecast");
     [controller didRecognizeLocalMicrophoneText:@"Hey Rob"];
     check([speech.utterance isEqual:@"Listening."] && starts == 0 && ![controller valueForKey:@"copilotReviewToken"],
           @"bare wake acknowledges immediately without holding the microphone for the filming cue");
-    [controller didRecognizeLocalMicrophoneText:@"Tell me the temperature"];
-    check([ai.command isEqual:@"Tell me the temperature"] && !ai.voiceContext[@"attention_invitation"] &&
+    [controller didRecognizeLocalMicrophoneText:@"Tell me a joke"];
+    check([ai.command isEqual:@"Tell me a joke"] && !ai.voiceContext[@"attention_invitation"] &&
           [ai.voiceContext[@"source"] isEqual:@"local_microphone"] && [ai.voiceContext[@"interaction_id"] length] &&
           [ai.voiceContext[@"room_attention"][@"view_region"] isEqual:@"left"] &&
           ![ai.voiceContext[@"camera_attention"][@"active"] boolValue] && starts == 1,
@@ -393,7 +411,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     check([controller valueForKey:@"copilotVoiceInteractionID"] != nil, @"wake starts an actual idle timer");
     runForUptime(45.3);
     check(![controller valueForKey:@"copilotVoiceInteractionID"] && ![[controller valueForKey:@"copilotVoiceAttentionUntil"] doubleValue] &&
-          [voiceStatus() containsString:@"didn’t catch a request"], @"real idle timer explains the missed follow-up");
+          [voiceStatus() containsString:@"didn’t catch your request"], @"real idle timer explains the missed follow-up");
     verifyRoomAttention(controller, speech, ai);
     puts("Built Cerebro voice checks passed. Wake, repeated follow-ups, 45-second silence, privacy, cancellation, late callbacks, spoken review and expiry used local fixtures only.");
     fflush(stdout); _Exit(0);

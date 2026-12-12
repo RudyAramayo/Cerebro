@@ -231,7 +231,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         guard let content = window?.contentView else { return }
         let title = NSTextField(labelWithString: "ChatGPT Copilot")
         title.font = .systemFont(ofSize: 24, weight: .semibold)
-        let introduction = NSTextField(wrappingLabelWithString: "Say “Hey Rob” once and talk naturally. ROB can look toward you during conversation. A visual question can use one current front-camera image.")
+        let introduction = NSTextField(wrappingLabelWithString: "Start with “Rob” and your question, or say “Rob” and wait for “Listening.” “Hey Rob” also works. ROB can look toward you during conversation. A visual question can use one current front-camera image.")
         introduction.textColor = .secondaryLabelColor
         let commandLabel = NSTextField(labelWithString: "Command")
         commandLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
@@ -261,7 +261,7 @@ final class ROBAstraCopilotWindow: NSWindowController, NSTextViewDelegate {
         let greet = NSButton(checkboxWithTitle: "Greet people on sight", target: self,
                             action: #selector(changeVisitorGreeting(_:)))
         greet.state = ROBVisitorGreeting.enabled ? .on : .off
-        greet.toolTip = "Speak a local greeting when people appear in the front camera. Say Hey Rob to start a conversation."
+        greet.toolTip = "Say “Hello!” once when someone appears in the front camera."
         let voiceControls = NSStackView(views: [voiceLabel, setUpVoice, greet])
         voiceControls.spacing = 10
         voiceStatus.maximumNumberOfLines = 4

@@ -1,6 +1,6 @@
 # ChatGPT Copilot
 
-Address ROB by voice while Cerebro runs on the robot Mac. The Copilot window is optional. Astra receives your command in your own words, checks the robot’s capabilities and chooses a task or a movement that fits its current limits. The development build uses GPT-6.2 Astra through a local Codex installation signed in to ChatGPT. The optional [Gemini Live comparison](#compare-with-gemini-live) uses a separate Google API key. Astra handles the robot’s regular conversations and autonomous camera sessions.
+Address ROB by voice while Cerebro runs on the robot Mac. The Copilot window is optional. Start a question or instruction with **“Rob.”** Cerebro can [read weather and news aloud](#ask-for-weather-and-news-by-voice). For ordinary conversation and robot tasks, Astra receives your words and can choose an action within the robot’s current limits. The development build uses GPT-6.2 Astra through a local Codex installation signed in to ChatGPT. The optional [Gemini Live comparison](#compare-with-gemini-live) uses a separate Google API key. Astra handles the robot’s regular conversations and autonomous camera sessions.
 
 ## Start an autonomous camera session
 
@@ -127,21 +127,47 @@ On one robot Mac, **Set Up Voice Input** immediately returned denied and the Spe
 
 ## 2. Wake ROB and keep talking
 
-To have ROB notice a visitor first, see [Greet people and turn toward them](#greet-people-and-turn-toward-them).
+For a forecast or publisher headlines, see [Ask for weather and news by voice](#ask-for-weather-and-news-by-voice). To have ROB notice a visitor first, see [Greet people and turn toward them](#greet-people-and-turn-toward-them).
 
-1. Say **“Hey Rob.”** When Cerebro answers **“Listening,”** give a request such as **“Turn your head around as far as you can.”** A request can also follow “Hey Rob” in the same sentence. Head attention can begin with your next request. [If ROB misses your follow-up](#if-rob-misses-your-follow-up), check the voice status.
+1. Start with **“Rob”** and ask your question or give an instruction in the same sentence, for example **“Rob, tell me a story”** or **“Rob, what can you do?”** You can also say **“Rob”** on its own, wait for **“Listening,”** then give the request. **“Hey Rob”** still works. In standby, a mention in **“I asked Rob”** or a name such as **“Robert”** leaves the conversation closed. Head attention can begin with your next request. [If ROB misses your follow-up](#if-rob-misses-your-follow-up), check the voice status.
 2. After Cerebro answers, continue in your own words. You can say **“Say hello to Sam”**, **“Look over here,”** or **“What color is the card I’m holding?”** You can leave the Copilot window closed.
-3. Say **“stop listening”** or **“end conversation”** to close dialogue and end room attention. The Mac stays awake. An open conversation also returns to standby after 45 seconds without a new request. The timer pauses while Astra works and speaks. Say **“Hey Rob”** to start again. **“ROB stop”** requests an immediate robot hold. If the speech recognizer hears only **“stop”** first, Cerebro also requests a hold and ends the conversation. For a conversation-only close, say **“end conversation.”** To put the Mac to sleep, use the spoken power command below.
+3. Say **“stop listening”** or **“end conversation”** to close dialogue and end room attention. The Mac stays awake. An open conversation also returns to standby after 45 seconds without a new request. The timer pauses while Astra works and speaks. Say **“Rob”** to start again. **“ROB stop”** requests an immediate robot hold. If the speech recognizer hears only **“stop”** first, Cerebro also requests a hold and ends the conversation. For a conversation-only close, say **“end conversation.”** To put the Mac to sleep, use the spoken power command below.
 
 ![The Voice commands area shows that the open conversation is listening for a request.](images/chatgpt-copilot/command.webp)
 
 *After “Listening,” the optional Copilot window shows this state. For a two-part sleep request, say “go to sleep” now. This is an isolated AppKit example.*
 
-![The Voice commands area says the conversation closed and prompts the operator to say Hey Rob again.](images/chatgpt-copilot/conversation-closed.webp)
+![Voice commands reports that the conversation closed and prompts the operator to say Rob to begin again.](images/chatgpt-copilot/conversation-closed.webp)
 
-*After the conversation closes, say “Hey Rob” to start the next one.*
+*After the conversation closes, start the next request with “Rob.”*
 
-If **Voice commands** shows **Waiting for local microphone input**, check the selected microphone and its input level in **System Settings → Sound → Input**. Check **System Settings → Privacy & Security → Microphone** for microphone access. For speech access, follow **Set up voice input on this Mac** above. Then say **“Hey Rob”** again. Apple recognizes speech on the Mac. Conversation requests go to the ChatGPT account used by Codex. Cerebro handles wake, stop and power commands locally. Nearby voices can be heard during an open conversation. For actions that require approval, Cerebro accepts a fresh final microphone transcript containing the spoken challenge. It does not authenticate the speaker.
+If **Voice commands** shows **Waiting for local microphone input**, check the selected microphone and its input level in **System Settings → Sound → Input**. Check **System Settings → Privacy & Security → Microphone** for microphone access. For speech access, follow **Set up voice input on this Mac** above. Then say **“Hey Rob”** again. Apple recognizes speech on the Mac. General conversation requests go to the ChatGPT account used by Codex. Spoken weather and news lookups use the providers described below. Cerebro handles wake, stop and power commands locally. Nearby voices can be heard during an open conversation. For actions that require approval, Cerebro accepts a fresh final microphone transcript containing the spoken challenge. It does not authenticate the speaker.
+
+### Ask for weather and news by voice
+
+1. **Ask for the weather.** Say **“Rob, what’s the weather?”** When ROB asks which city or postal code to use, answer with your place, for example **“Pasadena.”** You can also ask in one sentence, such as **“Rob, what’s the weather in Pasadena?”** **Window → ChatGPT Copilot → Voice commands** shows the reply. The main window’s **Main AI** transcript shows the accepted words.
+
+![Voice commands asks which city or postal code to use for the weather.](images/chatgpt-copilot/spoken-info-city.webp)
+
+*When ROB asks for a place, say the city or postal code as your next reply.*
+
+2. **Listen for the location.** ROB reads the place and the forecast returned by Open-Meteo. For **“our location,”** supply a city or postal code. Cerebro sends the place to Open-Meteo for geocoding and uses the resulting coordinates for the forecast. Saying **“end conversation”** clears a pending location question.
+
+![Voice commands shows sample current conditions and two dated forecast entries for Pasadena.](images/chatgpt-copilot/spoken-info-weather.webp)
+
+*This example uses synthetic Pasadena weather data to show where to find the place, temperatures and forecast dates.*
+
+3. **Ask for headlines.** Say **“Rob, give me three BBC headlines.”** The news service fetches the selected publisher’s feed, and ROB reads the publisher and available titles. Spoken weather and news lookups need an internet connection and use no model credits. The **Command** field still sends typed requests to Astra.
+
+![Voice commands shows a sample headline prefixed with BBC News.](images/chatgpt-copilot/spoken-info-news.webp)
+
+*ROB names the publisher when he reads a headline. This fixture contains an invented headline.*
+
+4. **If the lookup fails,** listen to ROB’s explanation or read **Voice commands**. If the place could not be found, ask again with a more specific city or postal code. If the provider is unavailable, retry later. If no words appeared in **Main AI**, use [voice setup and recovery](#set-up-voice-input-on-this-mac).
+
+![Voice commands says the weather provider returned HTTP status 503.](images/chatgpt-copilot/spoken-info-error.webp)
+
+*This simulated provider outage shows where ROB explains a failed lookup.*
 
 ### Greet people and turn toward them
 
@@ -151,7 +177,7 @@ If **Voice commands** shows **Waiting for local microphone input**, check the se
 
 *Select Greet people on sight to enable a local greeting. This native panel shows the default setting.*
 
-2. **Try a visit.** With the front camera awake and **End allocation** disabled, step into view for about two seconds. ROB says “Hi there! Say Hey Rob if you’d like to chat” once per visit. Local body detection and speech run on the Mac. This greeting needs no face enrollment, image upload or AI credits. Saying **“Hey Rob”** begins an ordinary Copilot conversation, whose model replies can use credits.
+2. **Try a visit.** With the front camera awake and **End allocation** disabled, step into view for about two seconds. ROB says **“Hello!”** once per visit. Local body detection and speech run on the Mac. This greeting needs no face enrollment, image upload or AI credits. A visitor can start a conversation by saying **“Rob”** and a question. Ordinary Astra replies can use credits.
 
 ![Greet people on sight is checked. The message below says that ROB greeted someone in view.](images/chatgpt-copilot/social-greeting-spoken.webp)
 
@@ -177,9 +203,9 @@ In a December 11 workshop check, a single pan command shifted 57 stationary back
 
 1. In **Window → ChatGPT Copilot**, say **“Hey Rob.”** Let **“Listening”** finish. Under **Voice commands**, look for **Listening for your next request.** Say **“Look over at me.”** The main window’s **Main AI** transcript shows the words Cerebro accepted.
 
-2. If 45 seconds pass without an accepted first request, **Voice commands** shows a retry. When voice is ready and idle, ROB says the retry once. It stays quiet if you are already speaking or the conversation has had a reply. Say **“Hey Rob, look over at me”** in one sentence. If the microphone wasn’t ready, select **Set Up Voice Input**. If the status says input was interrupted, let recognition restart, then repeat the whole sentence.
+2. If 45 seconds pass without an accepted first request, **Voice commands** shows a retry. When voice is ready and idle, ROB says the retry once. It stays quiet if you are already speaking or the conversation has had a reply. Say **“Rob, look over at me”** in one sentence. If the microphone wasn’t ready, select **Set Up Voice Input**. If the status says input was interrupted, let recognition restart, then repeat the whole sentence.
 
-![The Voice commands status says Cerebro missed the request after Hey Rob and suggests saying the name and request together.](images/chatgpt-copilot/voice-missed-followup.webp)
+![Voice commands says the request was missed and suggests saying Rob and the request together.](images/chatgpt-copilot/voice-missed-followup.webp)
 
 *The missed first request appears here after the listening window closes. This native Copilot panel shows a simulated timeout.*
 
@@ -325,7 +351,7 @@ For a computer task outside the in-app robot tools, say **“Hey Rob, open ChatG
 
 ## Other input and billing
 
-In the main robot window, **Send to ROB** also submits an operator message. Apple Speech recognizes your voice on the Mac. Cerebro sends the final transcribed command directly to the signed-in Astra session. The model reports text and image input, and the sound of your voice stays on the Mac. The automatic scene summary provides anonymous detection counts, horizontal region and freshness. When a spoken question needs visual details, Astra can request a front-camera still for that turn. Images stay out of the local conversation checkpoint. Spoken replies play through ROB’s local speech output. Messages conversations use their own local inference. Background robot and show dialogue stays local. Astra turns use the account selected in Codex. The separate Test Gemini Live button uses the Google project associated with its API key. Credit purchases and usage from other applications appear in the relevant provider account.
+In the main robot window, **Send to ROB** also submits an operator message. Apple Speech recognizes your voice on the Mac. Cerebro sends general requests to the signed-in Astra session after final transcription. Spoken weather and news requests use their dedicated lookups. The model reports text and image input, and the sound of your voice stays on the Mac. The automatic scene summary provides anonymous detection counts, horizontal region and freshness. When a spoken question needs visual details, Astra can request a front-camera still for that turn. Images stay out of the local conversation checkpoint. Spoken replies play through ROB’s local speech output. Messages conversations use their own local inference. Background robot and show dialogue stays local. Astra turns use the account selected in Codex. The separate Test Gemini Live button uses the Google project associated with its API key. Credit purchases and usage from other applications appear in the relevant provider account.
 
 ## Development verification
 
@@ -360,6 +386,8 @@ The installed voice update received fresh frames from the USB microphone with on
 In a separate two-turn test with a real signed-in Astra session and simulated robot tools, the first pickup request returned a moved can and no grasp. After the operator changed the instruction, Astra requested a new workspace search. The fixture returned one unverified candidate. Physical pickup, base motion and liquid transfer require separate hardware verification.
 
 ## Screenshot provenance
+
+Spoken weather, publisher headlines and direct “Rob” address · December 11, 2026 development build. The examples use Cerebro’s native Copilot window. Weather, news and provider-error screens use synthetic provider responses. The greeting, close and retry screens show the revised local speech states.
 
 Visitor greeting and neck tracking · December 11, 2026 development build. The four illustrations use Cerebro’s native Copilot and Arms panels and the Head group from its storyboard. The examples use isolated settings and simulated completion, with robot and model connections absent.
 

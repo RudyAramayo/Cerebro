@@ -71,6 +71,7 @@ final class ROBWeatherSearchService {
         do {
             let request = try validatedRequest(arguments)
             let location = try await geocode(request.location)
+            try Task.checkCancellation()
             let forecast = try await fetchForecast(
                 latitude: location.latitude,
                 longitude: location.longitude,

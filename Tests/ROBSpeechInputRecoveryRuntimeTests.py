@@ -255,7 +255,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     Main *m=[Main new]; m.autonomyCoordinator=[Owner new]; [m localMicrophoneInputWasInterrupted];
     check(!m.holds && !m.cancellations,@"Idle mic recovery commanded hardware");
     m.copilotVoiceInteractionID=[NSObject new]; [m localMicrophoneInputWasInterrupted];
-    check(!m.copilotVoiceInteractionID && [m.voiceStatus isEqualToString:@"Microphone input was interrupted. When it resumes, say “Hey Rob” and your request together."],
+    check(!m.copilotVoiceInteractionID && [m.voiceStatus isEqualToString:@"Microphone input was interrupted. When it resumes, say “Rob” and your request together."],
           @"A waiting operator received no interruption recovery guidance");
     m.copilotSpokenTurn=[NSObject new]; [m localMicrophoneInputWasInterrupted];
     check(!m.copilotSpokenTurn && !m.holds && !m.armHolds,@"A view-only spoken turn survived the loss of real microphone input");

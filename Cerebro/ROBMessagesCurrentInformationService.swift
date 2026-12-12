@@ -35,11 +35,16 @@ actor ROBMessagesCurrentInformationService {
     func context(for prompt: String) async -> ROBMessagesCurrentInformationContext? {
         let requests = Self.requests(for: prompt)
         guard !requests.isEmpty else { return nil }
+        return await context(for: requests)
+    }
+
+    func context(for requests: [ROBMessagesCurrentInformationRequest], spoken: Bool = false) async -> ROBMessagesCurrentInformationContext {
 
         var modelSections: [String] = []
         var replySections: [String] = []
         var allRequestsFailed = true
         for request in requests.prefix(2) {
+            if Task.isCancelled { break }
             switch request {
             case .news(let source, let query, let limit):
                 var arguments: [String: Any] = [
@@ -48,7 +53,7 @@ actor ROBMessagesCurrentInformationService {
                 ]
                 if let query { arguments["query"] = query }
                 let result = await newsService.execute(arguments: arguments)
-                let rendered = Self.renderNews(result, requestedLimit: limit)
+                let rendered = Self.renderNews(result, requestedLimit: limit, spoken: spoken)
                 modelSections.append(rendered.modelContext)
                 replySections.append(rendered.fallbackReply)
                 allRequestsFailed = allRequestsFailed && !rendered.hasData
@@ -59,7 +64,7 @@ actor ROBMessagesCurrentInformationService {
                         "Weather retrieval was not run because the sender did not provide an explicit location."
                     )
                     replySections.append(
-                        "What city, region, or postal code should I use for the weather?"
+                        spoken ? "What city or postal code should I use for the weather?" : "What city, region, or postal code should I use for the weather?"
                     )
                     continue
                 }
@@ -127,7 +132,8 @@ actor ROBMessagesCurrentInformationService {
 
     private static func renderNews(
         _ result: [String: Any],
-        requestedLimit: Int
+        requestedLimit: Int,
+        spoken: Bool
     ) -> RenderedResult {
         let status = boundedValue(result["status"], maximum: 40) ?? "failed"
         let headlines = (result["headlines"] as? [[String: Any]] ?? [])
@@ -163,7 +169,7 @@ actor ROBMessagesCurrentInformationService {
             contextLines.append(
                 "\(index + 1). Publisher: \(publisher); Title: \(title); Published: \(published ?? "unknown"); URL: \(url)"
             )
-            replyLines.append("\(index + 1). \(title) — \(publisher)\n\(url)")
+            replyLines.append(spoken ? "\(publisher): \(title)." : "\(index + 1). \(title) — \(publisher)\n\(url)")
         }
         guard !replyLines.isEmpty else {
             return RenderedResult(
@@ -277,12 +283,16 @@ actor ROBMessagesCurrentInformationService {
         )
         candidate = candidate
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        let disallowed = ["here", "my location", "where i am", "current location"]
-        guard candidate.count >= 2,
-              !disallowed.contains(candidate.lowercased()) else {
+        guard candidate.count >= 2, !implicitLocation(candidate) else {
             return nil
         }
         return String(candidate.prefix(ROBWeatherSearchService.maximumLocationCharacters))
+    }
+
+    static func implicitLocation(_ text: String) -> Bool {
+        ["here", "near me", "near us", "me", "us", "my location", "our location", "my area", "our area",
+         "my current location", "our current location", "my city", "our city", "where i am", "where we are",
+         "current location", "this location", "home"].contains(text.lowercased())
     }
 
     private static func requestedWeatherDays(in lower: String) -> Int {
@@ -354,5 +364,74 @@ actor ROBMessagesCurrentInformationService {
 
     private static func number(_ value: Double) -> String {
         value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
+    }
+}
+
+/// One local conversation. A place supplied here is used only for this forecast.
+@MainActor
+final class ROBSpokenCurrentInformation: NSObject {
+    private let service: ROBMessagesCurrentInformationService
+    private var pendingWeatherDays: Int?
+    private var lookup: Task<Void, Never>?
+
+    @objc override init() {
+        service = .shared
+        super.init()
+    }
+
+    init(service: ROBMessagesCurrentInformationService) { self.service = service }
+
+    @objc func cancel() {
+        pendingWeatherDays = nil
+        lookup?.cancel()
+        lookup = nil
+    }
+
+    @objc(handleCommand:reply:)
+    func handle(command: String, reply: @escaping (String) -> Void) -> String? {
+        let text = command.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let days = pendingWeatherDays
+        cancel()
+
+        var requests: [ROBMessagesCurrentInformationRequest] = []
+        if Self.isLookup(text) {
+            requests = ROBMessagesCurrentInformationService.requests(for: text)
+        } else if let days {
+            let place = text.replacingOccurrences(of: #"(?i)^(?:in|for|use|i live in|we live in|i am in|we are in)\s+"#,
+                                                  with: "", options: .regularExpression)
+            if ROBMessagesCurrentInformationService.implicitLocation(place) {
+                requests = [.weather(location: nil, days: days)]
+            } else if Self.isLocationAnswer(place) {
+                requests = [.weather(location: place, days: days)]
+            }
+        }
+        guard !requests.isEmpty else { return nil }
+        for case .weather(nil, let days) in requests { pendingWeatherDays = days }
+
+        let service = self.service
+        lookup = Task {
+            let result = await service.context(for: requests, spoken: true)
+            guard !Task.isCancelled else { return }
+            reply(result.fallbackReply)
+        }
+        return "Checking your request."
+    }
+
+    private static func isLookup(_ text: String) -> Bool {
+        let lower = text.lowercased().replacingOccurrences(of: "’", with: "'")
+        // A mention of a forecast, a news article or a camera feed in a general request
+        // must still reach the conversational planner. Match a direct request for information.
+        let request = #"^(?:please\s+)?(?:(?:what(?:'?s| is| are)|how(?:'?s| is)|can you (?:give|tell|read|check|get)|could you (?:give|tell|read|check|get)|tell|give|read|check|fetch|get|look up|show)\s+)?(?:(?:me|us|about|the|some|my|our|local|latest|current|today'?s|tomorrow'?s|top|first|a|an|one|two|three|four|five|six|seven|\d{1,2}|bbc|npr|cnn|nbc|cbs|rt)\s+)*(?:weather|forecast|temperature|current conditions|news|headlines?|articles?)\b"#
+        return lower.range(of: request, options: .regularExpression) != nil
+    }
+
+    private static func isLocationAnswer(_ place: String) -> Bool {
+        guard (2...ROBWeatherSearchService.maximumLocationCharacters).contains(place.count),
+              place.split(whereSeparator: \.isWhitespace).count <= 7,
+              place.range(of: #"^[\p{L}\p{M}\d][\p{L}\p{M}\d ,.'’\-]*$"#,
+                          options: .regularExpression) != nil else { return false }
+        // Leave new questions, robot actions and ordinary conversation to their own routes.
+        let ordinary = #"(?i)^(?:who|what|where|when|why|which|how|can|could|would|do|does|did|is|are|i|we|you|it|please|tell|give|look|move|turn|run|show|say|open|close|pick|wave|scan|grab|go|cancel|never\s?mind|yes|no|thanks|thank|hello|hi|goodbye)\b"#
+        return place.range(of: ordinary, options: .regularExpression) == nil
     }
 }

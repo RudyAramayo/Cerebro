@@ -60,6 +60,7 @@ struct ROBMessagesCurrentInformationFixtureTests {
         try testDeterministicIntentRouting()
         try await testCNNRetrievalAndBoundedFallback()
         try await testWeatherRetrievalAndExplicitLocationRequirement()
+        try await testSpokenRequests()
         print("ROB Messages current-information fixtures passed")
     }
 
@@ -213,6 +214,59 @@ struct ROBMessagesCurrentInformationFixtureTests {
             CurrentInformationURLProtocol.currentRequestCount() == 0,
             "Location-free weather reached the network"
         )
+    }
+
+    @MainActor
+    private static func spoken(_ command: String, to route: ROBSpokenCurrentInformation) async -> String? {
+        await withCheckedContinuation { continuation in
+            if route.handle(command: command, reply: { continuation.resume(returning: $0) }) == nil {
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+
+    @MainActor
+    private static func testSpokenRequests() async throws {
+        let route = ROBSpokenCurrentInformation(service: fixtureService())
+        CurrentInformationURLProtocol.reset()
+        let prompt = "What city or postal code should I use for the weather?"
+        let ask = await spoken("what’s the weather for our location?", to: route)
+        try expect(ask == prompt, "Implicit location was treated as a real place")
+        let here = await spoken("here", to: route)
+        try expect(here == prompt && CurrentInformationURLProtocol.currentRequestCount() == 0,
+                   "Clarifying a place must stay local")
+        let unrelated = await spoken("look over at me", to: route)
+        try expect(unrelated == nil, "Ordinary robot instruction consumed as a city")
+        let stale = await spoken("Seattle", to: route)
+        try expect(stale == nil, "An unrelated turn left stale weather authority")
+        let feed = await spoken("look at the camera feed", to: route)
+        try expect(feed == nil, "Camera feed was confused with publisher news")
+
+        CurrentInformationURLProtocol.reset { request in
+            try expect(request.url?.host == "geocoding-api.open-meteo.com", "Unexpected spoken lookup host")
+            let place = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "name" })?.value
+            try expect(place == "Seattle", "Follow-up place changed")
+            return try response(for: request, contentType: "application/json", data: Data("{}".utf8))
+        }
+        _ = await spoken("what's the weather", to: route)
+        let unavailable = await spoken("Seattle", to: route)
+        try expect(unavailable?.contains("couldn't retrieve") == true &&
+                   CurrentInformationURLProtocol.currentRequestCount() == 1,
+                   "Spoken city follow-up did not return the weather lookup failure")
+        CurrentInformationURLProtocol.reset()
+        _ = await spoken("what is the forecast?", to: route)
+        route.cancel()
+        let cancelled = await spoken("Seattle", to: route)
+        try expect(cancelled == nil && CurrentInformationURLProtocol.currentRequestCount() == 0,
+                   "Cancelled location question submitted a later utterance")
+        let accepted = route.handle(command: "read three BBC headlines") { _ in
+            preconditionFailure("Cancelled news result reached speech")
+        }
+        route.cancel()
+        await Task.yield()
+        try expect(accepted != nil && CurrentInformationURLProtocol.currentRequestCount() == 0,
+                   "Cancelled news lookup reached the network")
     }
 
     private static func fixtureService() -> ROBMessagesCurrentInformationService {

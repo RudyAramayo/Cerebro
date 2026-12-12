@@ -103,10 +103,11 @@ static void testSplitWake(id controller, PowerAI *ai)
     [controller setValue:speech forKey:@"speechBox"];
     __block BOOL delay = NO;
     __block void (^readBack)(BOOL);
+    __block NSString *lastSpoken;
     replace(class_getInstanceMethod(speechClass, NSSelectorFromString(@"isLocalCopilotVoiceReady")), ^BOOL(id receiver) { return YES; });
     replace(class_getInstanceMethod(speechClass, NSSelectorFromString(@"sayCopilotReadback:completion:")),
         ^BOOL(id receiver, NSString *message, void (^done)(BOOL)) {
-            readBack = done; if (done && !delay) done(YES); return YES;
+            lastSpoken = [message copy]; readBack = done; if (done && !delay) done(YES); return YES;
         });
     replace(class_getInstanceMethod(named(@"ROBMainViewController"), NSSelectorFromString(@"acceptLocalMicrophoneAuthorization:")),
             ^BOOL(id receiver, NSString *text) { return NO; });
@@ -165,6 +166,41 @@ static void testSplitWake(id controller, PowerAI *ai)
     final(@"Rob, goto sleep"); check(requests==++anchor && [requested isEqual:@"sleep"], @"joined addressed spelling in one turn");
     requested=nil; finalPowerResult=nil;
     final(@"Hey, Rob. Go to sleep!"); check(requests==++anchor && [requested isEqual:@"sleep"], @"punctuated one-breath wake stays together");
+
+    requested = nil; finalPowerResult = nil;
+    final(@"end conversation");
+    NSMutableArray<NSString *> *accepted = [NSMutableArray array];
+    replace(class_getInstanceMethod([controller class], NSSelectorFromString(@"appendConversationText:fromUser:")),
+            ^(id receiver, NSString *text, BOOL fromUser) { if (fromUser) [accepted addObject:text]; });
+    replace(class_getInstanceMethod(named(@"ROBFaceRecognitionService"), NSSelectorFromString(@"noteConversationTranscript:")),
+            ^BOOL(id receiver, NSString *text) { return NO; });
+    for (NSString *unaddressed in @[@"What's the weather?", @"I asked Rob for the weather", @"Robert, what's the weather?", @"…?!"]) {
+        final(unaddressed);
+        check(accepted.count == 0 && ![controller valueForKey:@"copilotVoiceInteractionID"],
+              @"Idle conversation requires a leading, complete robot name");
+    }
+    [speech setValue:@YES forKey:@"recognitionContainsSpeechOutput"];
+    final(@"ROB!");
+    check(![controller valueForKey:@"copilotVoiceInteractionID"], @"A punctuated name in speaker output cannot reopen the conversation");
+    [speech setValue:@NO forKey:@"recognitionContainsSpeechOutput"];
+    final(@"ROB");
+    check([lastSpoken isEqual:@"Listening."] && [controller awaitingWakeFollowUp], @"The name alone opens the spoken follow-up");
+    final(@"Tell me a story");
+    check([accepted isEqual:@[@"Tell me a story"]], @"A bare-name wake accepts a follow-up without another address");
+    for (NSString *addressed in @[@"Rob, tell me a joke.", @"Hey Rob, tell me a joke.", @"ROB whats the weather"]) {
+        final(@"end conversation");
+        NSUInteger before = accepted.count;
+        NSUInteger modelTurnsBefore = ai.questions;
+        [speech setValue:@(++generation) forKey:@"recognitionGeneration"];
+        [speech processLocalRecognitionTranscript:addressed isFinal:NO generation:generation];
+        check(accepted.count == before, @"A partial addressed question waits for a final");
+        [speech processLocalRecognitionTranscript:addressed isFinal:YES generation:generation];
+        [speech processLocalRecognitionTranscript:addressed isFinal:YES generation:generation];
+        check(accepted.count == before + 1 && [accepted.lastObject isEqual:addressed], @"Final addressed question accepted verbatim exactly once");
+        BOOL weather = [addressed isEqual:@"ROB whats the weather"];
+        check(ai.questions == modelTurnsBefore + (weather ? 0 : 1), @"Weather stays local and a general ROB question reaches the planner exactly once");
+    }
+    puts("PASS spoken ROB address: one-breath weather, general request, bare-name follow-up, name boundary, final-only delivery and replay rejection.");
 }
 
 int main(int argc, char **argv) { @autoreleasepool {

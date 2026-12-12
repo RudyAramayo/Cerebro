@@ -417,6 +417,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 @property (nonatomic) NSTimeInterval copilotPowerWakeUntil;
 @property (nonatomic, assign) NSTimeInterval copilotVoiceAttentionUntil;
 @property (nonatomic, strong) NSUUID *copilotVoiceInteractionID;
+@property (nonatomic, strong) ROBSpokenCurrentInformation *spokenInformation;
 @property (nonatomic, strong) NSUUID *copilotReviewToken;
 @property (nonatomic, strong) ROBCopilotCameraSession *copilotCameraSession;
 @property (nonatomic, copy) NSDictionary *copilotLastAttentionOutcome;
@@ -3485,13 +3486,13 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         self.robAI.isMicrophoneConversationActive || self.copilotCameraSession ||
         ROBCreditAutonomy.shared.active || [self localPowerHasActiveMotion]) return;
 
-    NSString *greeting = @"Hi there! Say Hey Rob if you'd like to chat.";
+    NSString *greeting = @"Hello!";
     ROBVisitorGreeting *visit = self.visitorGreeting;
     BOOL queued = [self.speechBox sayCopilotReadback:greeting completion:^(BOOL finished) {
         if (!finished || self.visitorGreeting != visit) return;
         [visit didFinishSpeaking];
         [self appendConversationText:greeting fromUser:NO];
-        [self publishCopilotVoiceStatus:@"Greeted someone in view. Say Hey Rob to chat."];
+        [self publishCopilotVoiceStatus:@"Greeted someone in view."];
     }];
     if (queued) [visit didQueueAt:now];
 }
@@ -3672,7 +3673,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         if ([interaction isEqual:self.copilotVoiceInteractionID] && self.copilotVoiceAttentionUntil == deadline) {
             [self closeCopilotVoiceConversationWithAcknowledgement:NO];
             if (awaitingFirstRequest) {
-                [self publishCopilotVoiceStatus:@"I didn’t catch a request after “Hey Rob.” Say “Hey Rob” and your request together."];
+                [self publishCopilotVoiceStatus:@"I didn’t catch your request. Say “Rob” and your request together."];
                 if (!self.runtimeIsShuttingDown && ![self copilotVoiceChannelOccupied] &&
                     self.speechBox.isLocalCopilotVoiceReady && !self.speechBox.hasPendingLocalMicrophoneText) {
                     [self.speechBox sayCopilotReadback:@"I didn’t catch your request. Say my name and your request together." completion:nil];
@@ -3702,8 +3703,8 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         if (!finished || !ready) {
             [self closeCopilotVoiceConversationWithAcknowledgement:NO];
             [self publishCopilotVoiceStatus:ready
-                ? @"Wake acknowledgement interrupted. Say “Hey Rob” and your request together."
-                : @"The microphone wasn’t ready after “Hey Rob.” Choose Set Up Voice Input in ChatGPT Copilot."];
+                ? @"Wake acknowledgement interrupted. Say “Rob” and your request together."
+                : @"The microphone wasn’t ready. Choose Set Up Voice Input in ChatGPT Copilot."];
             return;
         }
         if ([interaction isEqual:self.copilotPowerWakeInteraction])
@@ -3725,6 +3726,34 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     if (!queued) [self armCopilotConversationIdleTimer:interaction awaitingFirstRequest:NO];
 }
 
+- (void)readCurrentInformationReply:(NSString *)reply interaction:(NSUUID *)interaction deadline:(NSTimeInterval)deadline
+{
+    if (![interaction isEqual:self.copilotVoiceInteractionID] || self.runtimeIsShuttingDown) return;
+    BOOL queued = !self.speechBox.hasPendingLocalMicrophoneText &&
+        [self.speechBox sayCopilotReadback:reply completion:^(BOOL finished) {
+            if ([interaction isEqual:self.copilotVoiceInteractionID]) {
+                [self armCopilotConversationIdleTimer:interaction awaitingFirstRequest:NO];
+            }
+        }];
+    if (queued) return;
+    // A finished lookup can race the existing voice queue and its microphone suppression tail.
+    // Retry only this still-current answer. A new turn, privacy close or Stop invalidates its ID.
+    if (NSProcessInfo.processInfo.systemUptime < deadline) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
+            [self readCurrentInformationReply:reply interaction:interaction deadline:deadline];
+        });
+    } else {
+        [self armCopilotConversationIdleTimer:interaction awaitingFirstRequest:NO];
+        [self publishCopilotVoiceStatus:@"The speaker was busy. The answer is in the Main AI transcript."];
+    }
+}
+
+- (void)setCopilotVoiceInteractionID:(NSUUID *)interaction
+{
+    _copilotVoiceInteractionID = interaction;
+    if (!interaction) [self.spokenInformation cancel];
+}
+
 - (void)closeCopilotVoiceConversationWithAcknowledgement:(BOOL)acknowledge
 {
     BOOL pending = self.copilotSpokenTurn || self.copilotReviewToken;
@@ -3741,7 +3770,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     }
     if (pending) { [self.robAI cancelCopilot]; }
     if (acknowledge && self.speechBox.isSpeaking) { [self.speechBox stopIt:nil]; }
-    [self publishCopilotVoiceStatus:@"Conversation closed. Say Hey Rob to begin again."];
+    [self publishCopilotVoiceStatus:@"Conversation closed. Say “Rob” to begin again."];
     if (acknowledge) { [self.speechBox sayCopilotReadback:@"Conversation closed." completion:nil]; }
 }
 
@@ -3759,7 +3788,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     if (stopArm) [self performOperatorPriorityStopWithReason:reason];
     else if (stopOther) [self applyPrioritySoftwareStopWithReason:reason];
     if (hadConversation && !stopArm && !stopOther)
-        [self publishCopilotVoiceStatus:@"Microphone input was interrupted. When it resumes, say “Hey Rob” and your request together."];
+        [self publishCopilotVoiceStatus:@"Microphone input was interrupted. When it resumes, say “Rob” and your request together."];
 }
 
 // Only motion with a live owner needs the physical stop path. A queued review
@@ -3923,6 +3952,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         [self endCopilotRoomAttention:@"Fresh speech took priority over the queued room-attention cue."];
     self.copilotMayStartAttentionAfterReply = interaction;
     if (!command.length) {
+        [self.spokenInformation cancel];
         // A wake alone opens the microphone. A first substantive turn can start
         // camera attention without delaying or speaking over that first command.
         self.copilotMayStartAttentionAfterReply = nil;
@@ -3935,6 +3965,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
     [self appendConversationText:text fromUser:YES];
     NSString *desktopDraft = [ROBCopilotMotionReview desktopDraftFor:[@"Rob " stringByAppendingString:command]];
     if (desktopDraft) {
+        [self.spokenInformation cancel];
         self.copilotMayStartAttentionAfterReply = nil;
         [ROBAstraCopilotWindow openDesktopDraft:desktopDraft completion:^(BOOL opened) {
             if (![interaction isEqual:self.copilotVoiceInteractionID]) { return; }
@@ -3942,6 +3973,19 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
             [self publishCopilotVoiceStatus:message];
             [self readCopilotConversationReply:message interaction:interaction];
         }];
+        return;
+    }
+    if (!self.spokenInformation) self.spokenInformation = [ROBSpokenCurrentInformation new];
+    NSString *lookupStatus = [self.spokenInformation handleCommand:command reply:^(NSString *result) {
+        if (![interaction isEqual:self.copilotVoiceInteractionID] || self.runtimeIsShuttingDown) return;
+        [self appendConversationText:result fromUser:NO];
+        [self publishCopilotVoiceStatus:result];
+        [self readCurrentInformationReply:result interaction:interaction
+                                 deadline:NSProcessInfo.processInfo.systemUptime + 45];
+    }];
+    if (lookupStatus) {
+        self.copilotMayStartAttentionAfterReply = nil;
+        [self publishCopilotVoiceStatus:lookupStatus];
         return;
     }
     [self publishCopilotVoiceStatus:@"Spoken command received. Astra is responding."];
@@ -4131,6 +4175,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         NSString *decision = [self.copilotMotionReview decisionFor:transcript];
         if (self.copilotVoiceDecision && ![decision isEqual:@"unopened"]) { self.copilotVoiceDecision(decision); }
         else if ([ROBCopilotMotionReview isCancelPhrase:transcript]) {
+            [self.spokenInformation cancel];
             [self endCopilotRoomAttention:@"The operator cancelled room attention."];
             self.copilotSpokenTurn = nil;
             [self.robAI cancelCopilot];
@@ -4447,7 +4492,7 @@ static BOOL ROBCopilotFiniteNumber(id value, double minimum, double maximum)
         [ROBAstraCopilotWindow showFor:self.robAI speechBox:self.speechBox];
         if (!self.speechBox.isSpeaking && !self.copilotVoiceInteractionID && ![self localPowerHasActiveMotion]) {
             NSString *ready = ROBCreditAutonomy.shared.active ? @"Cerebro is ready. Checking the camera for the scheduled task." :
-                @"Cerebro is ready. Choose a credit percentage in ChatGPT Copilot, or say Hey Rob to talk.";
+                @"Cerebro is ready. Choose a credit percentage in ChatGPT Copilot, or say Rob to talk.";
             [self.speechBox sayCopilotReadback:ROBAstraCopilotWindow.speechPermissionNotice ?: ready completion:nil];
         }
     });
