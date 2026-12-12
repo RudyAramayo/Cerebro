@@ -150,11 +150,6 @@ static int ROBCompareUInt16(const void *left, const void *right) {
 
 static const NSUInteger ROBConversationLogMaximumMessages = 300;
 static const NSTimeInterval ROBConversationLogRetentionInterval = 7 * 24 * 60 * 60;
-static const CGFloat ROBConversationBubbleHorizontalTextInset = 16.0;
-// The old -3pt baseline adjustment moved glyphs without moving selection.
-// Moving the whole label down 8pt preserves selection geometry and places
-// the text another 5pt lower while leaving the rounded bubble fixed.
-static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 
 /// A compact, native AppKit action tile for the main workspace header. The
 /// symbol carries the meaning at a glance while the restrained accent fill
@@ -308,6 +303,29 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 
 @end
 
+static const CGFloat ROBConversationBubbleHorizontalTextInset = 16.0;
+static const CGFloat ROBConversationBubbleVerticalTextInset = 8.0;
+static const CGFloat ROBConversationBubbleTopMargin = 23.0;
+static const CGFloat ROBConversationBubbleBottomMargin = 6.0;
+
+static CGFloat ROBConversationBubbleWidth(CGFloat cellWidth)
+{
+    return MAX(1, MIN(floor((cellWidth - 28) * 0.78), 430));
+}
+
+static NSTextField *ROBConversationWrappingLabel(void)
+{
+    NSTextField *label = [NSTextField wrappingLabelWithString:@""];
+    label.font = [NSFont systemFontOfSize:14];
+    label.selectable = YES;
+    label.maximumNumberOfLines = 0;
+    label.lineBreakMode = NSLineBreakByWordWrapping;
+    label.cell.wraps = YES;
+    label.cell.scrollable = NO;
+    label.drawsBackground = NO;
+    return label;
+}
+
 @interface ROBConversationBubbleView : NSTableCellView
 @property (nonatomic, strong) NSTextField *senderLabel;
 @property (nonatomic, strong) NSView *bubbleBackgroundView;
@@ -329,14 +347,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
         self.bubbleBackgroundView.layer.cornerRadius = 14;
         self.bubbleBackgroundView.layer.masksToBounds = YES;
         [self.bubbleBackgroundView setAccessibilityElement:NO];
-        self.bubbleLabel = [NSTextField wrappingLabelWithString:@""];
-        self.bubbleLabel.font = [NSFont systemFontOfSize:14];
-        self.bubbleLabel.selectable = YES;
-        self.bubbleLabel.maximumNumberOfLines = 0;
-        self.bubbleLabel.lineBreakMode = NSLineBreakByWordWrapping;
-        self.bubbleLabel.cell.wraps = YES;
-        self.bubbleLabel.cell.scrollable = NO;
-        self.bubbleLabel.drawsBackground = NO;
+        self.bubbleLabel = ROBConversationWrappingLabel();
         [self addSubview:self.bubbleBackgroundView];
         [self addSubview:self.senderLabel];
         [self.bubbleBackgroundView addSubview:self.bubbleLabel];
@@ -347,20 +358,15 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 - (void)layout
 {
     [super layout];
-    CGFloat availableWidth = MAX(180, NSWidth(self.bounds) - 28);
-    CGFloat bubbleWidth = MIN(availableWidth * 0.78, 430);
+    CGFloat bubbleWidth = ROBConversationBubbleWidth(NSWidth(self.bounds));
     CGFloat x = self.fromUser ? NSWidth(self.bounds) - bubbleWidth - 14 : 14;
     self.senderLabel.alignment = self.fromUser ? NSTextAlignmentRight : NSTextAlignmentLeft;
     self.senderLabel.frame = NSMakeRect(x + 4, NSHeight(self.bounds) - 21, bubbleWidth - 8, 16);
-    NSRect bubbleFrame = NSMakeRect(x, 6, bubbleWidth, MAX(34, NSHeight(self.bounds) - 29));
-    self.bubbleBackgroundView.frame = bubbleFrame;
-    NSRect textFrame = NSInsetRect(self.bubbleBackgroundView.bounds,
-                                   ROBConversationBubbleHorizontalTextInset,
-                                   0);
-    textFrame.origin.y += self.bubbleBackgroundView.isFlipped
-        ? ROBConversationBubbleTextDownshift
-        : -ROBConversationBubbleTextDownshift;
-    self.bubbleLabel.frame = textFrame;
+    self.bubbleBackgroundView.frame = NSMakeRect(x, ROBConversationBubbleBottomMargin, bubbleWidth,
+        MAX(0, NSHeight(self.bounds) - ROBConversationBubbleTopMargin - ROBConversationBubbleBottomMargin));
+    self.bubbleLabel.frame = NSInsetRect(self.bubbleBackgroundView.bounds,
+                                         ROBConversationBubbleHorizontalTextInset,
+                                         ROBConversationBubbleVerticalTextInset);
 }
 
 @end
@@ -525,6 +531,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 @property (readwrite, assign) BOOL runtimeIsShuttingDown;
 
 @property (readwrite, retain) NSTableView *conversationTableView;
+@property (nonatomic, strong) NSTextField *conversationSizingLabel;
 @property (readwrite, retain) NSMutableArray<ROBConversationMessage *> *conversationMessages;
 @property (readwrite, assign) BOOL conversationHasStartedThisSession;
 @property (readwrite, assign) NSTimeInterval lastHandWaveObservationUptime;
@@ -1147,12 +1154,16 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
 - (CGFloat)tableView:(NSTableView *)tableView heightOfRow:(NSInteger)row
 {
     ROBConversationMessage *message = self.conversationMessages[row];
-    CGFloat textWidth = MIN(MAX(180, tableView.bounds.size.width - 28) * 0.78, 430)
-        - (ROBConversationBubbleHorizontalTextInset * 2);
-    NSRect textBounds = [message.text boundingRectWithSize:NSMakeSize(textWidth, CGFLOAT_MAX)
-                                                   options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
-                                                attributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:14] }];
-    return MAX(68, ceil(NSHeight(textBounds)) + 47);
+    // AppKit insets the column within the table. The cell's own layout also
+    // reserves space for selectable text, which NSString measurement misses.
+    CGFloat bubbleWidth = ROBConversationBubbleWidth(tableView.tableColumns.firstObject.width);
+    CGFloat textWidth = MAX(1, bubbleWidth - 2 * ROBConversationBubbleHorizontalTextInset);
+    if (!self.conversationSizingLabel) self.conversationSizingLabel = ROBConversationWrappingLabel();
+    self.conversationSizingLabel.stringValue = message.text;
+    CGFloat textHeight = [self.conversationSizingLabel.cell cellSizeForBounds:
+        NSMakeRect(0, 0, textWidth, CGFLOAT_MAX)].height;
+    return MAX(68, ceil(textHeight) + 2 * ROBConversationBubbleVerticalTextInset
+                    + ROBConversationBubbleTopMargin + ROBConversationBubbleBottomMargin);
 }
 
 - (NSView *)tableView:(NSTableView *)tableView
@@ -1172,12 +1183,7 @@ static const CGFloat ROBConversationBubbleTextDownshift = 8.0;
                                                          timeStyle:NSDateFormatterShortStyle];
     view.senderLabel.stringValue = [NSString stringWithFormat:@"%@  •  %@", senderName, timestamp];
     NSColor *textColor = message.fromUser ? NSColor.whiteColor : NSColor.labelColor;
-    view.bubbleLabel.attributedStringValue = [[NSAttributedString alloc]
-        initWithString:message.text
-           attributes:@{
-               NSFontAttributeName: [NSFont systemFontOfSize:14],
-               NSForegroundColorAttributeName: textColor
-           }];
+    view.bubbleLabel.stringValue = message.text;
     view.bubbleLabel.textColor = textColor;
     NSColor *bubbleColor = message.fromUser
         ? NSColor.systemBlueColor

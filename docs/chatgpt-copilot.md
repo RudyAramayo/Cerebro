@@ -94,7 +94,27 @@ Copilot uses the robot’s front-facing Luxonis camera for visual questions and 
 
 On the robot Mac, sign in to Codex with the ChatGPT account you intend to use. In Terminal, `codex login status` shows the current sign-in method. If sign-in is required, run `codex login` and complete the ChatGPT sign-in. The account must have access to Astra.
 
-Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the current voice state and typed conversation. The main window’s **Main AI** transcript shows spoken requests and replies. You can give commands without using the window.
+Choose **Open Astra Copilot** or **Window → ChatGPT Copilot** to see the current voice state and typed conversation. The main window’s **Main AI** transcript shows spoken requests and replies. [Read a complete Main AI reply](#read-a-complete-main-ai-reply). You can give commands without using the window.
+
+### Read a complete Main AI reply
+
+1. In Cerebro’s main window, find **Main AI** to the left of **Text Messages**. To read a previous exchange, scroll inside **Main AI**. To start a new one, type in the field at the bottom and choose **Send to ROB** or press **Command-Return**.
+
+![The Main AI message field contains a question about a walk in the park beside the Send to ROB button.](images/chatgpt-copilot/main-ai-message.webp)
+
+*Choose Send to ROB after typing your question. This example uses a synthetic conversation.*
+
+2. Find **ROB AI** above the purple reply. Drag the divider between **Main AI** and **Text Messages** to change the reading width. Each line wraps to the space available. If the reply is taller than the visible transcript, scroll inside it to read the last sentence. In this example it ends with **“Before you leave, check when the park gates close.”**
+
+![The ROB AI bubble wraps the park checklist and includes the full sentence about checking when the park gates close.](images/chatgpt-copilot/main-ai-reply.webp)
+
+*The final sentence fits inside the purple bubble even with Main AI at its narrowest supported width.*
+
+3. If an older build cuts a sentence off at the bubble’s edge, open the updated Cerebro development build and find the same reply in **Main AI**. Existing replies still in the conversation history pick up the corrected layout when reopened.
+
+![In the earlier build, the purple bubble cuts through the word “pocket” and hides the final sentence.](images/chatgpt-copilot/main-ai-earlier-clipping.webp)
+
+*Earlier development build, same synthetic reply. The bubble ends in the middle of the fourth bullet.*
 
 ### Check privacy access after reinstalling
 
@@ -478,6 +498,8 @@ In a separate two-turn test with a real signed-in Astra session and simulated ro
 ## Screenshot provenance
 
 December 11, 2026 speech diagnostics. The two terminal excerpts show output from Cerebro’s status command with a simulated local bridge response. Both examples use invented microphone and recognition readings. The filming illustrations use the native Astra Copilot settings panel with simulated group verification. The Messages permissions panel and service cards were rendered from Cerebro’s native UI with isolated example states.
+
+Main AI transcript · December 11, 2026 development build. The message and reply screenshots show native AppKit controls with a synthetic question and checklist. The earlier-build capture uses the same checklist to show where the text was clipped.
 
 Visitor replies · December 11, 2026 development build. The hello, local reply and open listening illustrations use Cerebro’s native Copilot window with simulated visitor and microphone events. The city-and-state forecast and missing-location examples use synthetic geocoding responses.
 
