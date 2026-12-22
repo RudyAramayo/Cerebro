@@ -21,6 +21,7 @@ import FoundationModels
 
     private var latestMLXDiagnostics: ROBMLXDiagnosticsSnapshot?
     private var mlxRefreshInFlight = false
+    private let viperNetwork = ROBViperNetworkStatusCache()
 
     private lazy var statusWindowController = ROBSystemStatusWindowController(
         snapshotProvider: { [weak self] in
@@ -98,6 +99,7 @@ import FoundationModels
             insta360Card(now: now),
             mediaCard(media, startupError: camera?.videoServerStartupError),
             controllerListenerCard(control),
+            viperNetwork.snapshot(now: now),
         ]
 
         let controllers = control?.connections.map { connection in

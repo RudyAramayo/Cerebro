@@ -197,6 +197,7 @@
 		C03600422F36000100000001 /* ROBInsta360ProcessingSettingsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C03600412F36000100000001 /* ROBInsta360ProcessingSettingsViewController.swift */; };
 		C03600522F36000100000001 /* ROBSystemStatusWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C03600512F36000100000001 /* ROBSystemStatusWindowController.swift */; };
 		C03600622F36000100000001 /* ROBSystemStatusCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C03600612F36000100000001 /* ROBSystemStatusCoordinator.swift */; };
+		C03600622F36000100000002 /* ROBViperNetworkStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C03600612F36000100000002 /* ROBViperNetworkStatus.swift */; };
 		C03600722F36000100000001 /* ROBControlLatencyDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C03600712F36000100000001 /* ROBControlLatencyDiagnostics.swift */; };
 		C03600822F36000100000001 /* ROBControlLatencyWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C03600812F36000100000001 /* ROBControlLatencyWindowController.swift */; };
 		D4E400022F00000100000001 /* ROBStageShowProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E400012F00000100000001 /* ROBStageShowProtocol.swift */; };
@@ -517,6 +518,7 @@
 		C03600412F36000100000001 /* ROBInsta360ProcessingSettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBInsta360ProcessingSettingsViewController.swift; sourceTree = "<group>"; };
 		C03600512F36000100000001 /* ROBSystemStatusWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBSystemStatusWindowController.swift; sourceTree = "<group>"; };
 		C03600612F36000100000001 /* ROBSystemStatusCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBSystemStatusCoordinator.swift; sourceTree = "<group>"; };
+		C03600612F36000100000002 /* ROBViperNetworkStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBViperNetworkStatus.swift; sourceTree = "<group>"; };
 		C03600712F36000100000001 /* ROBControlLatencyDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBControlLatencyDiagnostics.swift; sourceTree = "<group>"; };
 		C03600812F36000100000001 /* ROBControlLatencyWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBControlLatencyWindowController.swift; sourceTree = "<group>"; };
 		D4E400012F00000100000001 /* ROBStageShowProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ROBStageShowProtocol.swift; sourceTree = "<group>"; };
@@ -816,6 +818,7 @@
 				C03600412F36000100000001 /* ROBInsta360ProcessingSettingsViewController.swift */,
 				C03600512F36000100000001 /* ROBSystemStatusWindowController.swift */,
 				C03600612F36000100000001 /* ROBSystemStatusCoordinator.swift */,
+				C03600612F36000100000002 /* ROBViperNetworkStatus.swift */,
 				C03600712F36000100000001 /* ROBControlLatencyDiagnostics.swift */,
 				C03600812F36000100000001 /* ROBControlLatencyWindowController.swift */,
 				D4E400012F00000100000001 /* ROBStageShowProtocol.swift */,
@@ -1294,6 +1297,7 @@
 				C03600422F36000100000001 /* ROBInsta360ProcessingSettingsViewController.swift in Sources */,
 				C03600522F36000100000001 /* ROBSystemStatusWindowController.swift in Sources */,
 				C03600622F36000100000001 /* ROBSystemStatusCoordinator.swift in Sources */,
+				C03600622F36000100000002 /* ROBViperNetworkStatus.swift in Sources */,
 				C03600722F36000100000001 /* ROBControlLatencyDiagnostics.swift in Sources */,
 				C03600822F36000100000001 /* ROBControlLatencyWindowController.swift in Sources */,
 				D4E400022F00000100000001 /* ROBStageShowProtocol.swift in Sources */,

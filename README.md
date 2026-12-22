@@ -1,5 +1,9 @@
 # Cerebro
 
+## Network alerts on a headless robot
+
+Use **ROB Viper → Preferences… → Network watch** to enable network checks and spoken alerts. In Cerebro, open **Window → Service Status… → Connections → ROB Viper** to check the last confirmed result and speech setting. The panel can stay closed during live operation. See [Set up and verify network announcements](docs/network-watch.md) for voice testing, stale reports and outage history.
+
 ## ChatGPT Copilot
 
 The December 10 development build opens **ChatGPT Copilot** on launch. Under **Autonomous camera**, enter a percentage of remaining Codex credits and choose **Start now** or **Start next launch**. Astra Ultra can observe, ask questions and propose supported native actions for the task. Usage settles between turns, so the final turn can exceed the threshold. See the [illustrated autonomous camera guide](docs/chatgpt-copilot.md#start-an-autonomous-camera-session). Use [Test one frame](docs/chatgpt-copilot.md#test-one-front-camera-frame) to measure a stationary sample’s time and estimated credit cost. If a visual turn ends before Astra receives an image, see [Recover a missing front-camera frame](docs/chatgpt-copilot.md#recover-a-missing-front-camera-frame).

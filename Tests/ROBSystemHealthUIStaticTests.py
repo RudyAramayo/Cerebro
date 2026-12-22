@@ -12,6 +12,7 @@ COORDINATOR = (ROOT / "Cerebro" / "ROBSystemStatusCoordinator.swift").read_text(
 STATUS_WINDOW = (
     ROOT / "Cerebro" / "ROBSystemStatusWindowController.swift"
 ).read_text(encoding="utf-8")
+VIPER = (ROOT / "Cerebro" / "ROBViperNetworkStatus.swift").read_text(encoding="utf-8")
 AUTO_NET = (
     ROOT / "Cerebro" / "AutoNet" / "AutoNetServer" / "AutoNetServer.swift"
 ).read_text(encoding="utf-8")
@@ -143,7 +144,7 @@ def main() -> None:
 
     snapshot = braced_declaration(COORDINATOR, "private func snapshot()")
     expected_cards = (
-        ("private func geminiCard(", "gemini-live", "Gemini Live"),
+        ("private func paidLiveCard(", "gemini-live", "Paid live AI"),
         (
             "private func appleFoundationModelsCard()",
             "apple-foundation-models",
@@ -192,7 +193,7 @@ def main() -> None:
         )
 
     fixed_builder_calls = (
-        "geminiCard(now: now)",
+        "paidLiveCard()",
         "appleFoundationModelsCard()",
         "mlxCard()",
         "localStageModelCard()",
@@ -215,6 +216,14 @@ def main() -> None:
     fixed_array_end = snapshot.index("\n        ]", fixed_array_start)
     fixed_array = snapshot[fixed_array_start:fixed_array_end]
     require(
+        fixed_array.count("viperNetwork.snapshot(now: now)") == 1
+        and 'id: "rob-viper-network", displayName: "ROB Viper", category: .connectivity' in VIPER
+        and "Task.detached(priority: .utility)" in VIPER
+        and "return latest.card(now: now)" in VIPER,
+        "Connections must render one cached ROB Viper card with off-main reads",
+    )
+    assert_observational("ROB Viper status reader", VIPER)
+    require(
         len(re.findall(r"\b[a-z][A-Za-z0-9]*Card\(", fixed_array))
         == len(expected_cards),
         "System snapshot fixed-card inventory changed without updating its contract",
@@ -226,7 +235,7 @@ def main() -> None:
         "cameraViewController?.serviceStatusSnapshot()",
         "autoNetServer?.statusSnapshot()",
         "let media = camera?.videoServer",
-        "robAI.diagnosticsSnapshot()",
+        "paidLiveCard()",
         "stageShowCoordinator?.localImprovisationDiagnosticsSnapshot()",
         "ROBInsta360CameraService.shared",
         "service.statusSnapshot()",
@@ -390,8 +399,11 @@ def main() -> None:
     # The top-level panel receives the real runtime owners. It never constructs
     # either debug/diagnostics window as a source of status.
     show_status = braced_declaration(MAIN_CONTROLLER, "- (IBAction)showSystemStatus:")
+    make_coordinator = braced_declaration(main_implementation, "- (void)ensureSystemStatusCoordinator\n")
     require(
-        "NSBeep()" not in show_status and "return;" not in show_status,
+        "[self ensureSystemStatusCoordinator]" in show_status
+        and "[self.systemStatusCoordinator showWindow:sender]" in show_status
+        and "NSBeep()" not in show_status and "return;" not in show_status,
         "The Services action must present its panel even when a runtime owner is unavailable",
     )
     for token in (
@@ -400,7 +412,7 @@ def main() -> None:
         "autoNetServer:self.autoNetServer",
         "stageShowCoordinator:self.stageShowCoordinator",
     ):
-        require(token in show_status, f"System status lost live owner injection: {token}")
+        require(token in make_coordinator, f"System status lost live owner injection: {token}")
 
     coordinator_init = braced_declaration(COORDINATOR, "init(\n")
     for optional_owner in (
@@ -414,12 +426,11 @@ def main() -> None:
             f"Services presentation can still be blocked by a missing owner: {optional_owner}",
         )
 
-    gemini_card = braced_declaration(COORDINATOR, "private func geminiCard(")
+    paid_live_card = braced_declaration(COORDINATOR, "private func paidLiveCard(")
     require(
-        "guard let robAI else" in gemini_card
-        and "state: .unavailable" in gemini_card
-        and "Gemini runtime owner has not been created" in gemini_card,
-        "A missing Gemini owner must render an explicit unavailable service card",
+        "state: .disabled" in paid_live_card
+        and "Gemini Live and OpenAI Realtime are disabled" in paid_live_card,
+        "Paid live AI must retain the explicit disabled service card",
     )
     messages_card = braced_declaration(
         COORDINATOR, "private func messagesBridgeCard("
@@ -430,9 +441,10 @@ def main() -> None:
         "snapshot.activeAIChatCount",
     ):
         require(count in messages_card, f"Messages status lost safe count: {count}")
+    waiting = braced_declaration(messages_card, 'normalized == "waiting for messages automation"')
     require(
         "snapshot.configuredAccount" not in messages_card
-        and "snapshot.detail" not in messages_card,
+        and "snapshot.detail" not in messages_card.replace(waiting, waiting.replace("bounded(snapshot.detail)", "")),
         "Messages status must not expose account handles or provider/message error payloads",
     )
     require(
